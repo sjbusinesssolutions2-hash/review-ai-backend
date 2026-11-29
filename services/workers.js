@@ -169,6 +169,7 @@ async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false }
   if (!accessToken) {
     state.lastError = 'Missing valid Google access token';
     await state.save();
+    console.warn(`[ReviewQueue] No token for ${loc.locationName || loc.locationId}`);
     return;
   }
 
@@ -236,6 +237,7 @@ async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false }
   state.lastScannedAt = new Date();
   state.lastError = '';
   await state.save();
+  console.log(`[ReviewQueue] Scanned ${reviews.length} reviews for ${loc.locationName || loc.locationId} (totalQueued=${state.totalQueued})`);
 }
 
 async function consumeOneCredit(userId, locationId) {
@@ -252,15 +254,23 @@ async function consumeOneCredit(userId, locationId) {
 }
 
 async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
-  if (loc.autoReplyEnabled === false) return;
+  if (loc.autoReplyEnabled === false) {
+    console.log(`[ReviewQueue] Auto-reply disabled for ${loc.locationName || loc.locationId}`);
+    return;
+  }
 
   const isPro = loc.subscriptionStatus === 'pro';
   const hasCredits = (loc.replyCredits || 0) > 0;
-  if (!isPro && !hasCredits) return;
+  if (!isPro && !hasCredits) {
+    return;
+  }
 
   const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
   const accessToken = await resolveAccessToken(user);
-  if (!accessToken) return;
+  if (!accessToken) {
+    console.warn(`[ReviewQueue] Cannot reply for ${loc.locationName || loc.locationId}: no access token`);
+    return;
+  }
 
   const supportEmail = settings?.supportEmail || '';
   const supportPhone = settings?.supportPhone || '';
@@ -313,6 +323,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
         { _id: job._id },
         { $set: { status: 'pending', lastError: 'AI reply generation returned empty' } }
       );
+      console.warn(`[ReviewQueue] Empty AI reply for ${job.reviewId}`);
       continue;
     }
 
@@ -326,6 +337,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
         { locationId: loc.locationId },
         { $inc: { totalReplied: 1 } }
       );
+      console.log(`[ReviewQueue] Replied to ${job.reviewerName} (${job.reviewId}) for ${businessName}`);
 
       if (job.starRating <= 3 && isCriticalEmailEnabled && user.email) {
         await sendCriticalReviewAlert(
@@ -350,6 +362,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
         { _id: job._id },
         { $set: { status: nextStatus, lastError: `HTTP ${pub.status}: ${pub.error.slice(0, 200)}` } }
       );
+      console.warn(`[ReviewQueue] Post reply failed (${pub.status}) for ${job.reviewId}: ${pub.error.slice(0, 120)}`);
 
       if (pub.status === 429) {
         await sleep(60000);
@@ -365,6 +378,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
 cron.schedule('* * * * *', async () => {
   if (isAutoReplyRunning) return;
   isAutoReplyRunning = true;
+  console.log('[Auto-Reply Tick] Starting 1-minute check');
 
   try {
     const fiveMinsAgo = new Date(Date.now() - 5 * 60 * 1000);
@@ -380,14 +394,22 @@ cron.schedule('* * * * *', async () => {
       .limit(50)
       .lean();
 
+    console.log(`[Auto-Reply Tick] Found ${users.length} user(s) with locations`);
+
     for (const leanUser of users) {
       const userDoc = await User.findById(leanUser._id);
-      if (!userDoc || (!userDoc.accessToken && !userDoc.refreshToken)) continue;
+      if (!userDoc || (!userDoc.accessToken && !userDoc.refreshToken)) {
+        console.log(`[Auto-Reply Tick] Skipping user ${leanUser._id} (no accessToken/refreshToken)`);
+        continue;
+      }
 
       const settings = await NotificationSettings.findOne({ userId: userDoc._id });
 
       for (const loc of userDoc.locations || []) {
-        if (!loc.accountLocationPath || !loc.locationId) continue;
+        if (!loc.accountLocationPath || !loc.locationId) {
+          console.log(`[Auto-Reply Tick] Skipping location ${loc.locationName || 'unknown'} (missing path/id)`);
+          continue;
+        }
 
         let state = await BackfillState.findOne({ locationId: loc.locationId });
         if (!state) {
@@ -515,3 +537,4 @@ cron.schedule('*/15 * * * *', async () => {
 module.exports = {
   scanLocationReviewsChunk
 };
+                                                 
