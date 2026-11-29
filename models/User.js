@@ -24,6 +24,7 @@ const userSchema = new mongoose.Schema({
     subscriptionStatus: { type: String, default: 'free' },
     subscribedAt: { type: Date, default: null },
     replyCredits: { type: Number, default: 0 },
+    freeRepliesUsed: { type: Number, default: 0 },
     autoReplyEnabled: { type: Boolean, default: true }
   }],
   createdAt: { type: Date, default: Date.now }
