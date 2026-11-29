@@ -158,7 +158,7 @@ async function postReplyToGoogle(accessToken, reviewName, commentText) {
   return { ok: false, status: res.status, error: errText };
 }
 
-// Pages through reviews in 50-item chunks and queues eligible unreplied reviews
+// Pages through reviews in 50-item chunks and indexes ALL unreplied reviews for visibility & queue readiness
 async function scanLocationReviewsChunk(user, loc, state) {
   const accessToken = await getValidAccessToken(user);
   if (!accessToken) return;
@@ -167,25 +167,25 @@ async function scanLocationReviewsChunk(user, loc, state) {
   const reviews = data.reviews || [];
   const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
   const isPro = loc.subscriptionStatus === 'pro';
-  const hasCredits = (loc.replyCredits || 0) > 0;
 
   for (const r of reviews) {
     const reviewId = r.reviewId || (r.name ? r.name.split('/').pop() : '');
     const reviewName = r.name || `${loc.accountLocationPath}/reviews/${reviewId}`;
     if (!reviewId || !reviewName) continue;
 
-    // Skip reviews that already have a reply on Google
-    if (r.reviewReply && r.reviewReply.comment) continue;
+    // If review already has a reply on Google, mark any local pending job as done and skip
+    if (r.reviewReply && r.reviewReply.comment) {
+      await ReviewJob.updateOne(
+        { locationId: loc.locationId, reviewId, status: 'pending' },
+        { $set: { status: 'done', processedAt: new Date() } }
+      );
+      continue;
+    }
 
     const createTime = r.createTime ? new Date(r.createTime) : new Date();
     const isUpcomingPro = isPro && createTime >= subscribedAt;
 
-    // Only queue upcoming Pro reviews OR reviews when credits are available
-    if (!isUpcomingPro && !hasCredits) {
-      continue;
-    }
-
-    await ReviewJob.updateOne(
+    const upsertRes = await ReviewJob.updateOne(
       { locationId: loc.locationId, reviewId },
       {
         $setOnInsert: {
@@ -204,7 +204,10 @@ async function scanLocationReviewsChunk(user, loc, state) {
       },
       { upsert: true }
     );
-    state.totalQueued += 1;
+
+    if (upsertRes.upsertedCount > 0) {
+      state.totalQueued += 1;
+    }
   }
 
   state.totalScanned += reviews.length;
@@ -229,9 +232,14 @@ async function consumeOneCredit(userId, locationId) {
   return Boolean(updated);
 }
 
-// Processes up to `maxPerTick` oldest-first jobs for one location at ~9 replies/min (6.6s gap)
+// Processes up to `maxPerTick` oldest-first jobs when location has Pro (upcoming) or replyCredits > 0
 async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
+  if (loc.autoReplyEnabled === false) return;
+
   const isPro = loc.subscriptionStatus === 'pro';
+  const hasCredits = (loc.replyCredits || 0) > 0;
+  if (!isPro && !hasCredits) return;
+
   const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
   const accessToken = await getValidAccessToken(user);
   if (!accessToken) return;
@@ -241,7 +249,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
   const isCriticalEmailEnabled = settings?.criticalAlerts?.email !== false;
 
   for (let i = 0; i < maxPerTick; i++) {
-    // If not Pro (or out of credits), only pick jobs that can use credits
+    // If Pro with 0 credits, only pick upcoming reviews (createTime >= subscribedAt)
     const filter = isPro && (loc.replyCredits || 0) <= 0
       ? { locationId: loc.locationId, status: 'pending', createTime: { $gte: subscribedAt } }
       : { locationId: loc.locationId, status: 'pending' };
@@ -341,19 +349,9 @@ cron.schedule('* * * * *', async () => {
   isAutoReplyRunning = true;
 
   try {
+    // Scan all connected users (including Free users with 0 credits so pending counts stay accurate)
     const users = await User.find(
-      {
-        'locations.0': { $exists: true },
-        locations: {
-          $elemMatch: {
-            autoReplyEnabled: { $ne: false },
-            $or: [
-              { subscriptionStatus: 'pro' },
-              { replyCredits: { $gt: 0 } }
-            ]
-          }
-        }
-      },
+      { 'locations.0': { $exists: true } },
       { _id: 1 }
     )
       .limit(50)
@@ -366,12 +364,7 @@ cron.schedule('* * * * *', async () => {
       const settings = await NotificationSettings.findOne({ userId: userDoc._id });
 
       for (const loc of userDoc.locations || []) {
-        if (loc.autoReplyEnabled === false) continue;
         if (!loc.accountLocationPath || !loc.locationId) continue;
-
-        const isPro = loc.subscriptionStatus === 'pro';
-        const hasCredits = (loc.replyCredits || 0) > 0;
-        if (!isPro && !hasCredits) continue;
 
         let state = await BackfillState.findOne({ locationId: loc.locationId });
         if (!state) {
@@ -382,15 +375,22 @@ cron.schedule('* * * * *', async () => {
           });
         }
 
-        // Reset scan completion if user has credits and more pages remain
-        if (!state.scanCompleted || (hasCredits && state.nextPageToken)) {
+        // Re-check page 1 periodically (every 5 mins) after initial full scan to catch brand-new reviews
+        const fiveMinsAgo = Date.now() - 5 * 60 * 1000;
+        const needsFreshTopScan =
+          state.scanCompleted &&
+          (!state.lastScannedAt || new Date(state.lastScannedAt).getTime() < fiveMinsAgo);
+
+        if (!state.scanCompleted || needsFreshTopScan) {
           try {
+            if (needsFreshTopScan) state.nextPageToken = null;
             await scanLocationReviewsChunk(userDoc, loc, state);
           } catch (scanErr) {
             console.error(`[ReviewQueue] Scan error for ${loc.locationId}:`, scanErr.message);
           }
         }
 
+        // Replies only execute if location has Pro (upcoming) or replyCredits > 0
         await processLocationQueue(userDoc, loc, settings, 8);
       }
     }
@@ -495,5 +495,6 @@ cron.schedule('*/15 * * * *', async () => {
   }
 });
 
-module.exports = {};
-                    
+module.exports = {
+  scanLocationReviewsChunk
+};
