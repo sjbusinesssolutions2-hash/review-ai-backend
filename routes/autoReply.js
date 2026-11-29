@@ -2,8 +2,8 @@ const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
 const User = require('../models/User');
+const { scanLocationReviewsChunk } = require('../services/workers');
 
-// Reuse models registered in workers.js
 const ReviewJob = mongoose.models.ReviewJob;
 const BackfillState = mongoose.models.BackfillState;
 
@@ -24,35 +24,45 @@ router.get('/status/:businessId', async (req, res) => {
 
     if (!userId) return res.status(400).json({ success: false, error: 'User ID is required.' });
 
-    const user = await User.findById(userId).lean();
+    const user = await User.findById(userId);
     if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
 
     const loc = findLocation(user, businessId);
     if (!loc) return res.status(404).json({ success: false, error: 'Location not found.' });
 
-    const state = BackfillState
-      ? await BackfillState.findOne({ locationId: loc.locationId }).lean()
+    let state = BackfillState
+      ? await BackfillState.findOne({ locationId: loc.locationId })
       : null;
+
+    if (!state && BackfillState && loc.accountLocationPath) {
+      state = await BackfillState.create({
+        userId: user._id,
+        locationId: loc.locationId,
+        accountLocationPath: loc.accountLocationPath
+      });
+    }
+
+    // Trigger an immediate first-page scan if this location hasn't been scanned yet
+    if (state && !state.scanCompleted && !state.lastScannedAt && loc.accountLocationPath) {
+      try {
+        await scanLocationReviewsChunk(user, loc, state);
+      } catch (scanErr) {
+        console.error('[Auto-Reply Initial Scan Error]:', scanErr.message);
+      }
+    }
 
     let pendingCount = 0;
     let doneCount = 0;
     let failedCount = 0;
-    let recentJobs = [];
 
     if (ReviewJob) {
-      [pendingCount, doneCount, failedCount, recentJobs] = await Promise.all([
+      [pendingCount, doneCount, failedCount] = await Promise.all([
         ReviewJob.countDocuments({ locationId: loc.locationId, status: { $in: ['pending', 'processing'] } }),
         ReviewJob.countDocuments({ locationId: loc.locationId, status: 'done' }),
-        ReviewJob.countDocuments({ locationId: loc.locationId, status: 'failed' }),
-        ReviewJob.find({ locationId: loc.locationId, status: 'done' })
-          .sort({ processedAt: -1 })
-          .limit(10)
-          .select('reviewerName starRating comment source processedAt')
-          .lean()
+        ReviewJob.countDocuments({ locationId: loc.locationId, status: 'failed' })
       ]);
     }
 
-    // ~9 replies/min safe pacing -> ETA in minutes
     const etaMinutes = pendingCount > 0 ? Math.ceil(pendingCount / 9) : 0;
 
     res.json({
@@ -74,8 +84,7 @@ router.get('/status/:businessId', async (req, res) => {
         failedCount,
         etaMinutes,
         lastScannedAt: state?.lastScannedAt || null
-      },
-      recentJobs
+      }
     });
   } catch (err) {
     console.error('[Auto-Reply Status Error]:', err.message);
