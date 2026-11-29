@@ -164,8 +164,7 @@ async function postReplyToGoogle(accessToken, reviewName, commentText) {
   return { ok: false, status: res.status, error: errText };
 }
 
-// Batch-scans 50 reviews per call using a single bulkWrite operation (scales cleanly to 1,00,000+ reviews)
-async function scanLocationReviewsChunk(user, loc, state) {
+async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false } = {}) {
   const accessToken = await resolveAccessToken(user);
   if (!accessToken) {
     state.lastError = 'Missing valid Google access token';
@@ -173,7 +172,8 @@ async function scanLocationReviewsChunk(user, loc, state) {
     return;
   }
 
-  const data = await fetchReviewsPage(accessToken, loc.accountLocationPath, state.nextPageToken);
+  const pageTokenToUse = isTopCheck ? null : state.nextPageToken;
+  const data = await fetchReviewsPage(accessToken, loc.accountLocationPath, pageTokenToUse);
   const reviews = data.reviews || [];
   const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
   const isPro = loc.subscriptionStatus === 'pro';
@@ -227,8 +227,12 @@ async function scanLocationReviewsChunk(user, loc, state) {
   }
 
   state.totalScanned += reviews.length;
-  state.nextPageToken = data.nextPageToken || null;
-  state.scanCompleted = !data.nextPageToken;
+
+  if (!isTopCheck) {
+    state.nextPageToken = data.nextPageToken || null;
+    state.scanCompleted = !data.nextPageToken;
+  }
+
   state.lastScannedAt = new Date();
   state.lastError = '';
   await state.save();
@@ -303,6 +307,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
           { _id: user._id, 'locations.locationId': loc.locationId },
           { $inc: { 'locations.$.replyCredits': 1 } }
         );
+        loc.replyCredits = (loc.replyCredits || 0) + 1;
       }
       await ReviewJob.updateOne(
         { _id: job._id },
@@ -338,6 +343,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
           { _id: user._id, 'locations.locationId': loc.locationId },
           { $inc: { 'locations.$.replyCredits': 1 } }
         );
+        loc.replyCredits = (loc.replyCredits || 0) + 1;
       }
       const nextStatus = pub.status === 429 ? 'pending' : (job.attempts >= 3 ? 'failed' : 'pending');
       await ReviewJob.updateOne(
@@ -361,7 +367,6 @@ cron.schedule('* * * * *', async () => {
   isAutoReplyRunning = true;
 
   try {
-    // Recover any jobs left stuck in 'processing' if server restarted mid-tick
     const fiveMinsAgo = new Date(Date.now() - 5 * 60 * 1000);
     await ReviewJob.updateMany(
       { status: 'processing', updatedAt: { $lt: fiveMinsAgo } },
@@ -399,8 +404,7 @@ cron.schedule('* * * * *', async () => {
 
         if (!state.scanCompleted || needsFreshTopScan) {
           try {
-            if (needsFreshTopScan) state.nextPageToken = null;
-            await scanLocationReviewsChunk(userDoc, loc, state);
+            await scanLocationReviewsChunk(userDoc, loc, state, { isTopCheck: needsFreshTopScan });
           } catch (scanErr) {
             state.lastError = scanErr.message;
             await state.save();
