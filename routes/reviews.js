@@ -17,7 +17,6 @@ router.get('/all', async (req, res) => {
       return res.status(401).json({ error: 'User or access token not found' });
     }
 
-    // Load offline support contact info
     const settings = await NotificationSettings.findOne({ userId });
     const supportEmail = settings?.supportEmail || '';
     const supportPhone = settings?.supportPhone || '';
@@ -55,53 +54,53 @@ router.get('/all', async (req, res) => {
     }
 
     let userModified = false;
-    let freeRepliesCount = user.freeRepliesUsed || 0;
+    let freeRepliesCount = targetLocation ? (targetLocation.freeRepliesUsed || 0) : (user.freeRepliesUsed || 0);
+    const processedReviews = [];
 
-    const processedReviews = await Promise.all(
-      rawReviews.map(async (item) => {
-        let aiDraftReply = '';
+    // Sequential loop prevents Promise.all race condition on freeRepliesCount
+    for (const item of rawReviews) {
+      let aiDraftReply = '';
 
-        if (!item.reply) {
-          let existingDraft = user.savedDrafts.find(d => d.reviewId === item.reviewId);
+      if (!item.reply) {
+        const existingDraft = user.savedDrafts.find(d => d.reviewId === item.reviewId);
 
-          if (existingDraft && existingDraft.draftText) {
-            aiDraftReply = existingDraft.draftText;
-          } else {
-            let canGenerate = isPro || freeRepliesCount < 2;
+        if (existingDraft && existingDraft.draftText) {
+          aiDraftReply = existingDraft.draftText;
+        } else if (isPro || freeRepliesCount < 2) {
+          const generated = await generate2LineAIReply(
+            targetBusinessName,
+            item.reviewerName,
+            item.starRating,
+            item.comment,
+            supportEmail,
+            supportPhone
+          );
 
-            if (canGenerate) {
-              const generated = await generate2LineAIReply(
-                targetBusinessName,
-                item.reviewerName,
-                item.starRating,
-                item.comment,
-                supportEmail,
-                supportPhone
-              );
+          if (generated) {
+            aiDraftReply = generated;
+            user.savedDrafts.push({
+              reviewId: item.reviewId,
+              draftText: aiDraftReply
+            });
+            userModified = true;
 
-              if (generated) {
-                aiDraftReply = generated;
-                user.savedDrafts.push({
-                  reviewId: item.reviewId,
-                  draftText: aiDraftReply
-                });
-                userModified = true;
-
-                if (!isPro) {
-                  freeRepliesCount++;
-                  user.freeRepliesUsed = freeRepliesCount;
-                }
+            if (!isPro) {
+              freeRepliesCount++;
+              if (targetLocation) {
+                targetLocation.freeRepliesUsed = freeRepliesCount;
+              } else {
+                user.freeRepliesUsed = freeRepliesCount;
               }
             }
           }
         }
+      }
 
-        return {
-          ...item,
-          aiDraftReply
-        };
-      })
-    );
+      processedReviews.push({
+        ...item,
+        aiDraftReply
+      });
+    }
 
     if (userModified) {
       await user.save();
@@ -175,7 +174,6 @@ router.post('/reply', async (req, res) => {
 
       return res.json({ success: true, reply: responseData });
     } else {
-      const errorText = await googleRes.text();
       return res.status(googleRes.status).json({ error: 'Failed to post reply to Google Business Profile' });
     }
   } catch (err) {
@@ -185,4 +183,3 @@ router.post('/reply', async (req, res) => {
 });
 
 module.exports = router;
-        
