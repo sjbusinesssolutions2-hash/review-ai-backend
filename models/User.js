@@ -17,10 +17,13 @@ const userSchema = new mongoose.Schema({
     locationId: String,
     accountLocationPath: String,
     locationName: String,
+    category: { type: String, default: '' },
     rating: { type: Number, default: 5.0 },
     reviewCount: { type: Number, default: 0 },
     address: { type: String, default: '' },
     subscriptionStatus: { type: String, default: 'free' },
+    subscribedAt: { type: Date, default: null },
+    replyCredits: { type: Number, default: 0 },
     autoReplyEnabled: { type: Boolean, default: true }
   }],
   createdAt: { type: Date, default: Date.now }
