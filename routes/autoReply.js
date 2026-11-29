@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
 const User = require('../models/User');
-const { scanLocationReviewsChunk } = require('../services/workers');
+const { getValidAccessToken } = require('../services/gbpService');
 
 const ReviewJob = mongoose.models.ReviewJob;
 const BackfillState = mongoose.models.BackfillState;
@@ -14,6 +14,31 @@ function findLocation(user, businessId) {
       l.accountLocationPath?.includes(businessId) ||
       l.locationId?.includes(businessId)
   );
+}
+
+async function countLiveUnrepliedReviews(user, loc) {
+  if (!loc?.accountLocationPath) return 0;
+  try {
+    const accessToken = await getValidAccessToken(user);
+    if (!accessToken) return 0;
+
+    const res = await fetch(
+      `https://mybusiness.googleapis.com/v4/${loc.accountLocationPath}/reviews?pageSize=50`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json'
+        }
+      }
+    );
+
+    if (!res.ok) return 0;
+    const data = await res.json();
+    const reviews = data.reviews || [];
+    return reviews.filter((r) => !(r.reviewReply && r.reviewReply.comment)).length;
+  } catch (_) {
+    return 0;
+  }
 }
 
 // GET /api/auto-reply/status/:businessId?userId=...
@@ -30,26 +55,9 @@ router.get('/status/:businessId', async (req, res) => {
     const loc = findLocation(user, businessId);
     if (!loc) return res.status(404).json({ success: false, error: 'Location not found.' });
 
-    let state = BackfillState
-      ? await BackfillState.findOne({ locationId: loc.locationId })
+    const state = BackfillState
+      ? await BackfillState.findOne({ locationId: loc.locationId }).lean()
       : null;
-
-    if (!state && BackfillState && loc.accountLocationPath) {
-      state = await BackfillState.create({
-        userId: user._id,
-        locationId: loc.locationId,
-        accountLocationPath: loc.accountLocationPath
-      });
-    }
-
-    // Trigger an immediate first-page scan if this location hasn't been scanned yet
-    if (state && !state.scanCompleted && !state.lastScannedAt && loc.accountLocationPath) {
-      try {
-        await scanLocationReviewsChunk(user, loc, state);
-      } catch (scanErr) {
-        console.error('[Auto-Reply Initial Scan Error]:', scanErr.message);
-      }
-    }
 
     let pendingCount = 0;
     let doneCount = 0;
@@ -61,6 +69,11 @@ router.get('/status/:businessId', async (req, res) => {
         ReviewJob.countDocuments({ locationId: loc.locationId, status: 'done' }),
         ReviewJob.countDocuments({ locationId: loc.locationId, status: 'failed' })
       ]);
+    }
+
+    // If no queue jobs exist yet in DB, show live unreplied count from Google so the UI matches Reviews
+    if (pendingCount === 0 && doneCount === 0 && !state?.scanCompleted) {
+      pendingCount = await countLiveUnrepliedReviews(user, loc);
     }
 
     const etaMinutes = pendingCount > 0 ? Math.ceil(pendingCount / 9) : 0;
@@ -78,7 +91,7 @@ router.get('/status/:businessId', async (req, res) => {
       progress: {
         scanCompleted: Boolean(state?.scanCompleted),
         totalScanned: state?.totalScanned || 0,
-        totalQueued: state?.totalQueued || 0,
+        totalQueued: state?.totalQueued || pendingCount,
         totalReplied: state?.totalReplied || doneCount,
         pendingCount,
         failedCount,
