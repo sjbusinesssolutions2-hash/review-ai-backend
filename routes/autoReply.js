@@ -1,6 +1,10 @@
 const express = require('express');
 const router = express.Router();
+const mongoose = require('mongoose');
 const User = require('../models/User');
+
+const ReviewJob = mongoose.models.ReviewJob;
+const BackfillState = mongoose.models.BackfillState;
 
 router.get('/status/:businessId', async (req, res) => {
   const { userId } = req.query;
@@ -12,7 +16,7 @@ router.get('/status/:businessId', async (req, res) => {
 
   try {
     const user = await User.findById(userId);
-    if (!user || !user.accessToken) {
+    if (!user || (!user.accessToken && !user.refreshToken)) {
       return res.status(401).json({ success: false, error: 'User or access token not found' });
     }
 
@@ -21,20 +25,43 @@ router.get('/status/:businessId', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Location not found' });
     }
 
-    const parentPath = targetLocation.accountLocationPath || businessId;
-    let pendingCount = 0;
+    const state = BackfillState
+      ? await BackfillState.findOne({ locationId: targetLocation.locationId }).lean()
+      : null;
 
-    const response = await fetch(`https://mybusiness.googleapis.com/v4/${parentPath}/reviews`, {
-      headers: {
-        'Authorization': `Bearer ${user.accessToken}`,
-        'Content-Type': 'application/json'
+    let dbPendingCount = 0;
+    let doneCount = 0;
+
+    if (ReviewJob) {
+      [dbPendingCount, doneCount] = await Promise.all([
+        ReviewJob.countDocuments({
+          locationId: targetLocation.locationId,
+          status: { $in: ['pending', 'processing'] }
+        }),
+        ReviewJob.countDocuments({
+          locationId: targetLocation.locationId,
+          status: 'done'
+        })
+      ]);
+    }
+
+    let pendingCount = dbPendingCount;
+
+    // Fallback to live Google check if ReviewJob hasn't populated yet
+    if (pendingCount === 0 && !state?.scanCompleted && user.accessToken) {
+      const parentPath = targetLocation.accountLocationPath || businessId;
+      const response = await fetch(`https://mybusiness.googleapis.com/v4/${parentPath}/reviews`, {
+        headers: {
+          'Authorization': `Bearer ${user.accessToken}`,
+          'Content-Type': 'application/json'
+        }
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        const fetchedReviews = data.reviews || [];
+        pendingCount = fetchedReviews.filter(r => !r.reviewReply).length;
       }
-    });
-
-    if (response.ok) {
-      const data = await response.json();
-      const fetchedReviews = data.reviews || [];
-      pendingCount = fetchedReviews.filter(r => !r.reviewReply).length;
     }
 
     return res.json({
@@ -48,6 +75,8 @@ router.get('/status/:businessId', async (req, res) => {
         autoReplyEnabled: targetLocation.autoReplyEnabled !== false
       },
       progress: {
+        scanCompleted: Boolean(state?.scanCompleted),
+        totalReplied: state?.totalReplied || doneCount,
         pendingCount,
         etaMinutes: pendingCount > 0 ? Math.ceil(pendingCount / 9) : 0
       }
