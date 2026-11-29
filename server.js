@@ -53,7 +53,7 @@ app.use(passport.initialize());
 app.use(passport.session());
 require('./config/passport');
 
-// Background Cron Workers (Auto-Reply & Auto-Post Tasks)
+// Background Cron Workers (Auto-Reply Queue & Auto-Post Tasks)
 require('./services/workers');
 
 // Modular API Routes
@@ -61,6 +61,7 @@ app.use('/auth', require('./routes/auth'));
 app.use('/api', require('./routes/users'));
 app.use('/api/reviews', require('./routes/reviews'));
 app.use('/api/auto-posts', require('./routes/autoPosts'));
+app.use('/api/auto-reply', require('./routes/autoReply'));
 app.use('/api/notifications', require('./routes/notifications'));
 
 // Root Health Check Route
