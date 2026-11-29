@@ -11,6 +11,9 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let isAutoReplyRunning = false;
 let isAutoPostRunning = false;
 
+const LOCATION_CONCURRENCY = 5;
+const BACKFILL_PAGES_PER_TICK = 4;
+
 const reviewJobSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -164,7 +167,7 @@ async function postReplyToGoogle(accessToken, reviewName, commentText) {
   return { ok: false, status: res.status, error: errText };
 }
 
-async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false } = {}) {
+async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false, maxPages = BACKFILL_PAGES_PER_TICK } = {}) {
   const accessToken = await resolveAccessToken(user);
   if (!accessToken) {
     state.lastError = 'Missing valid Google access token';
@@ -172,75 +175,89 @@ async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false }
     return;
   }
 
-  const pageTokenToUse = isTopCheck ? null : state.nextPageToken;
-  const data = await fetchReviewsPage(accessToken, loc.accountLocationPath, pageTokenToUse);
-  const reviews = data.reviews || [];
   const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
   const isPro = loc.subscriptionStatus === 'pro';
+  const pagesLimit = isTopCheck ? 1 : Math.max(1, maxPages);
 
-  const bulkOps = [];
+  let pageTokenToUse = isTopCheck ? null : state.nextPageToken;
+  let totalNewlyQueued = 0;
+  let totalPageReviews = 0;
 
-  for (const r of reviews) {
-    const reviewId = r.reviewId || (r.name ? r.name.split('/').pop() : '');
-    const reviewName = r.name || `${loc.accountLocationPath}/reviews/${reviewId}`;
-    if (!reviewId || !reviewName) continue;
+  for (let p = 0; p < pagesLimit; p++) {
+    const data = await fetchReviewsPage(accessToken, loc.accountLocationPath, pageTokenToUse);
+    const reviews = data.reviews || [];
+    totalPageReviews += reviews.length;
 
-    if (r.reviewReply && r.reviewReply.comment) {
+    const bulkOps = [];
+
+    for (const r of reviews) {
+      const reviewId = r.reviewId || (r.name ? r.name.split('/').pop() : '');
+      const reviewName = r.name || `${loc.accountLocationPath}/reviews/${reviewId}`;
+      if (!reviewId || !reviewName) continue;
+
+      if (r.reviewReply && r.reviewReply.comment) {
+        bulkOps.push({
+          updateOne: {
+            filter: { locationId: loc.locationId, reviewId, status: 'pending' },
+            update: { $set: { status: 'done', processedAt: new Date() } }
+          }
+        });
+        continue;
+      }
+
+      const createTime = r.createTime ? new Date(r.createTime) : new Date();
+      const isUpcomingPro = isPro && createTime >= subscribedAt;
+
       bulkOps.push({
         updateOne: {
-          filter: { locationId: loc.locationId, reviewId, status: 'pending' },
-          update: { $set: { status: 'done', processedAt: new Date() } }
+          filter: { locationId: loc.locationId, reviewId },
+          update: {
+            $setOnInsert: {
+              userId: user._id,
+              locationId: loc.locationId,
+              accountLocationPath: loc.accountLocationPath,
+              reviewId,
+              reviewName,
+              reviewerName: r.reviewer?.displayName || 'Customer',
+              starRating: starRatingToNumber(r.starRating),
+              comment: (r.comment || '').slice(0, 1000),
+              createTime,
+              source: isUpcomingPro ? 'live' : 'backfill',
+              status: 'pending'
+            }
+          },
+          upsert: true
         }
       });
-      continue;
     }
 
-    const createTime = r.createTime ? new Date(r.createTime) : new Date();
-    const isUpcomingPro = isPro && createTime >= subscribedAt;
+    if (bulkOps.length > 0) {
+      const bulkRes = await ReviewJob.bulkWrite(bulkOps, { ordered: false });
+      const newlyQueued = bulkRes.upsertedCount || 0;
+      totalNewlyQueued += newlyQueued;
+      state.totalQueued += newlyQueued;
+    }
 
-    bulkOps.push({
-      updateOne: {
-        filter: { locationId: loc.locationId, reviewId },
-        update: {
-          $setOnInsert: {
-            userId: user._id,
-            locationId: loc.locationId,
-            accountLocationPath: loc.accountLocationPath,
-            reviewId,
-            reviewName,
-            reviewerName: r.reviewer?.displayName || 'Customer',
-            starRating: starRatingToNumber(r.starRating),
-            comment: (r.comment || '').slice(0, 1000),
-            createTime,
-            source: isUpcomingPro ? 'live' : 'backfill',
-            status: 'pending'
-          }
-        },
-        upsert: true
-      }
-    });
-  }
+    state.totalScanned += reviews.length;
 
-  let newlyQueued = 0;
-  if (bulkOps.length > 0) {
-    const bulkRes = await ReviewJob.bulkWrite(bulkOps, { ordered: false });
-    newlyQueued = bulkRes.upsertedCount || 0;
-    state.totalQueued += newlyQueued;
-  }
+    if (!isTopCheck) {
+      state.nextPageToken = data.nextPageToken || null;
+      state.scanCompleted = !data.nextPageToken;
+    }
 
-  state.totalScanned += reviews.length;
+    if (isTopCheck || !data.nextPageToken) {
+      break;
+    }
 
-  if (!isTopCheck) {
-    state.nextPageToken = data.nextPageToken || null;
-    state.scanCompleted = !data.nextPageToken;
+    pageTokenToUse = data.nextPageToken;
   }
 
   state.lastScannedAt = new Date();
   state.lastError = '';
   await state.save();
 
-  if (newlyQueued > 0) {
-    console.log(`[ReviewQueue] Queued ${newlyQueued} new review(s) for ${loc.locationName || loc.locationId}`);
+  if (totalNewlyQueued > 0) {
+    console.log(`[ReviewQueue] Queued ${totalNewlyQueued} new review(s) across ${totalPageReviews} scanned for ${loc.locationName || loc.locationId}`);
   }
 }
 
@@ -382,14 +399,10 @@ cron.schedule('* * * * *', async () => {
       { $set: { status: 'pending' } }
     );
 
-    const users = await User.find(
-      { 'locations.0': { $exists: true } },
-      { _id: 1 }
-    )
-      .limit(50)
-      .lean();
+    const activeQueueTasks = [];
+    const cursor = User.find({ 'locations.0': { $exists: true } }, { _id: 1 }).cursor();
 
-    for (const leanUser of users) {
+    for await (const leanUser of cursor) {
       const userDoc = await User.findById(leanUser._id);
       if (!userDoc || (!userDoc.accessToken && !userDoc.refreshToken)) continue;
 
@@ -413,7 +426,10 @@ cron.schedule('* * * * *', async () => {
 
         if (!state.scanCompleted || needsFreshTopScan) {
           try {
-            await scanLocationReviewsChunk(userDoc, loc, state, { isTopCheck: needsFreshTopScan });
+            await scanLocationReviewsChunk(userDoc, loc, state, {
+              isTopCheck: needsFreshTopScan,
+              maxPages: BACKFILL_PAGES_PER_TICK
+            });
           } catch (scanErr) {
             state.lastError = scanErr.message;
             await state.save();
@@ -421,8 +437,17 @@ cron.schedule('* * * * *', async () => {
           }
         }
 
-        await processLocationQueue(userDoc, loc, settings, 8);
+        const isPro = loc.subscriptionStatus === 'pro';
+        const hasCredits = (loc.replyCredits || 0) > 0;
+        if (loc.autoReplyEnabled !== false && (isPro || hasCredits)) {
+          activeQueueTasks.push(() => processLocationQueue(userDoc, loc, settings, 8));
+        }
       }
+    }
+
+    for (let i = 0; i < activeQueueTasks.length; i += LOCATION_CONCURRENCY) {
+      const batch = activeQueueTasks.slice(i, i + LOCATION_CONCURRENCY).map((fn) => fn());
+      await Promise.allSettled(batch);
     }
   } catch (err) {
     console.error('[Auto-Reply Worker Error]:', err.message);
