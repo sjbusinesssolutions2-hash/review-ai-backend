@@ -169,7 +169,6 @@ async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false }
   if (!accessToken) {
     state.lastError = 'Missing valid Google access token';
     await state.save();
-    console.warn(`[ReviewQueue] No token for ${loc.locationName || loc.locationId}`);
     return;
   }
 
@@ -222,9 +221,11 @@ async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false }
     });
   }
 
+  let newlyQueued = 0;
   if (bulkOps.length > 0) {
     const bulkRes = await ReviewJob.bulkWrite(bulkOps, { ordered: false });
-    state.totalQueued += bulkRes.upsertedCount || 0;
+    newlyQueued = bulkRes.upsertedCount || 0;
+    state.totalQueued += newlyQueued;
   }
 
   state.totalScanned += reviews.length;
@@ -237,7 +238,10 @@ async function scanLocationReviewsChunk(user, loc, state, { isTopCheck = false }
   state.lastScannedAt = new Date();
   state.lastError = '';
   await state.save();
-  console.log(`[ReviewQueue] Scanned ${reviews.length} reviews for ${loc.locationName || loc.locationId} (totalQueued=${state.totalQueued})`);
+
+  if (newlyQueued > 0) {
+    console.log(`[ReviewQueue] Queued ${newlyQueued} new review(s) for ${loc.locationName || loc.locationId}`);
+  }
 }
 
 async function consumeOneCredit(userId, locationId) {
@@ -254,23 +258,15 @@ async function consumeOneCredit(userId, locationId) {
 }
 
 async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
-  if (loc.autoReplyEnabled === false) {
-    console.log(`[ReviewQueue] Auto-reply disabled for ${loc.locationName || loc.locationId}`);
-    return;
-  }
+  if (loc.autoReplyEnabled === false) return;
 
   const isPro = loc.subscriptionStatus === 'pro';
   const hasCredits = (loc.replyCredits || 0) > 0;
-  if (!isPro && !hasCredits) {
-    return;
-  }
+  if (!isPro && !hasCredits) return;
 
   const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
   const accessToken = await resolveAccessToken(user);
-  if (!accessToken) {
-    console.warn(`[ReviewQueue] Cannot reply for ${loc.locationName || loc.locationId}: no access token`);
-    return;
-  }
+  if (!accessToken) return;
 
   const supportEmail = settings?.supportEmail || '';
   const supportPhone = settings?.supportPhone || '';
@@ -378,7 +374,6 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
 cron.schedule('* * * * *', async () => {
   if (isAutoReplyRunning) return;
   isAutoReplyRunning = true;
-  console.log('[Auto-Reply Tick] Starting 1-minute check');
 
   try {
     const fiveMinsAgo = new Date(Date.now() - 5 * 60 * 1000);
@@ -394,22 +389,14 @@ cron.schedule('* * * * *', async () => {
       .limit(50)
       .lean();
 
-    console.log(`[Auto-Reply Tick] Found ${users.length} user(s) with locations`);
-
     for (const leanUser of users) {
       const userDoc = await User.findById(leanUser._id);
-      if (!userDoc || (!userDoc.accessToken && !userDoc.refreshToken)) {
-        console.log(`[Auto-Reply Tick] Skipping user ${leanUser._id} (no accessToken/refreshToken)`);
-        continue;
-      }
+      if (!userDoc || (!userDoc.accessToken && !userDoc.refreshToken)) continue;
 
       const settings = await NotificationSettings.findOne({ userId: userDoc._id });
 
       for (const loc of userDoc.locations || []) {
-        if (!loc.accountLocationPath || !loc.locationId) {
-          console.log(`[Auto-Reply Tick] Skipping location ${loc.locationName || 'unknown'} (missing path/id)`);
-          continue;
-        }
+        if (!loc.accountLocationPath || !loc.locationId) continue;
 
         let state = await BackfillState.findOne({ locationId: loc.locationId });
         if (!state) {
@@ -455,23 +442,36 @@ cron.schedule('*/15 * * * *', async () => {
 
   try {
     const activeConfigs = await AutoPostConfig.find({ enabled: true });
+    console.log(`[Auto-Post Tick] (${formattedIST}) Active configs: ${activeConfigs.length}`);
     if (!activeConfigs.length) return;
 
     for (const config of activeConfigs) {
       const [prefHour, prefMinute] = (config.preferredTime || '10:00').split(':').map(Number);
-      if (Number.isNaN(prefHour) || Number.isNaN(prefMinute)) continue;
+      if (Number.isNaN(prefHour) || Number.isNaN(prefMinute)) {
+        console.warn(`[Auto-Post Skip] Invalid preferredTime "${config.preferredTime}" for business ${config.businessId}`);
+        continue;
+      }
 
       const prefTotalMinutes = prefHour * 60 + prefMinute;
-      if (currentTotalMinutes < prefTotalMinutes) continue;
+      if (currentTotalMinutes < prefTotalMinutes) {
+        console.log(`[Auto-Post Skip] ${config.businessId}: waiting for ${config.preferredTime} IST (now ${formattedIST})`);
+        continue;
+      }
 
       const user = await User.findById(config.userId);
-      if (!user || (!user.accessToken && !user.refreshToken)) continue;
+      if (!user || (!user.accessToken && !user.refreshToken)) {
+        console.warn(`[Auto-Post Skip] ${config.businessId}: missing user or Google tokens`);
+        continue;
+      }
 
       const targetLocation = (user.locations || []).find(
         l => l.locationId === config.businessId || l.accountLocationPath?.includes(config.businessId)
       );
 
-      if (!targetLocation || !targetLocation.accountLocationPath) continue;
+      if (!targetLocation || !targetLocation.accountLocationPath) {
+        console.warn(`[Auto-Post Skip] ${config.businessId}: matching location not found`);
+        continue;
+      }
 
       let shouldPublish = false;
       if (!config.lastPostedAt) {
@@ -489,43 +489,52 @@ cron.schedule('*/15 * * * *', async () => {
         }
       }
 
-      if (shouldPublish) {
-        const businessName = targetLocation.locationName || 'Our Business';
-        const businessCategory = targetLocation.category || 'Local Business';
+      if (!shouldPublish) {
+        console.log(`[Auto-Post Skip] ${targetLocation.locationName || config.businessId}: already posted for ${config.frequency} schedule`);
+        continue;
+      }
 
-        try {
-          const postText = await generateAutoPostText(businessName, businessCategory, config.topics, config.enableFestivals, config.enableReviewSpotlights);
-          const svgContent = await generateAiPosterSvg(businessName, businessCategory, config.topics, config.enableFestivals);
+      const businessName = targetLocation.locationName || 'Our Business';
+      const businessCategory = targetLocation.category || 'Local Business';
+      console.log(`[Auto-Post Publishing] Generating post for ${businessName} (${formattedIST})...`);
 
-          if (!svgContent) continue;
+      try {
+        const postText = await generateAutoPostText(businessName, businessCategory, config.topics, config.enableFestivals, config.enableReviewSpotlights);
+        const svgContent = await generateAiPosterSvg(businessName, businessCategory, config.topics, config.enableFestivals);
 
-          const newHistoryEntry = { postText, svgContent, publishedAt: now, status: 'PENDING' };
-          config.history.push(newHistoryEntry);
-          await config.save();
-          const savedHistoryItem = config.history[config.history.length - 1];
-
-          const baseUrl = process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '';
-          const publicPngUrl = baseUrl ? `${baseUrl}/api/auto-posts/banner/${savedHistoryItem._id}.png` : '';
-
-          const publishResult = await publishPostToGoogle(user, targetLocation.accountLocationPath, postText, publicPngUrl);
-
-          if (publishResult.success) {
-            savedHistoryItem.status = 'LIVE';
-            savedHistoryItem.imageUrl = publicPngUrl;
-            savedHistoryItem.googlePostId = publishResult.googlePostId || null;
-            config.lastPostedAt = now;
-            await config.save();
-          } else {
-            savedHistoryItem.status = 'FAILED';
-            savedHistoryItem.errorDetails = publishResult.error;
-            await config.save();
-          }
-        } catch (postError) {
-          console.error(`[Auto-Post Error] Processing error for business ${businessName}:`, postError.message);
+        if (!svgContent) {
+          console.warn(`[Auto-Post Skip] ${businessName}: SVG generation returned empty`);
+          continue;
         }
 
-        await sleep(3000);
+        const newHistoryEntry = { postText, svgContent, publishedAt: now, status: 'PENDING' };
+        config.history.push(newHistoryEntry);
+        await config.save();
+        const savedHistoryItem = config.history[config.history.length - 1];
+
+        const baseUrl = process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || '';
+        const publicPngUrl = baseUrl ? `${baseUrl}/api/auto-posts/banner/${savedHistoryItem._id}.png` : '';
+
+        const publishResult = await publishPostToGoogle(user, targetLocation.accountLocationPath, postText, publicPngUrl);
+
+        if (publishResult.success) {
+          savedHistoryItem.status = 'LIVE';
+          savedHistoryItem.imageUrl = publicPngUrl;
+          savedHistoryItem.googlePostId = publishResult.googlePostId || null;
+          config.lastPostedAt = now;
+          await config.save();
+          console.log(`[Auto-Post Success] Published LIVE post for ${businessName}`);
+        } else {
+          savedHistoryItem.status = 'FAILED';
+          savedHistoryItem.errorDetails = publishResult.error;
+          await config.save();
+          console.error(`[Auto-Post Failed] ${businessName}: ${publishResult.error}`);
+        }
+      } catch (postError) {
+        console.error(`[Auto-Post Error] Processing error for business ${businessName}:`, postError.message);
       }
+
+      await sleep(3000);
     }
   } catch (err) {
     console.error('[Auto-Post Worker Error]:', err.message);
@@ -537,4 +546,3 @@ cron.schedule('*/15 * * * *', async () => {
 module.exports = {
   scanLocationReviewsChunk
 };
-                                                 
