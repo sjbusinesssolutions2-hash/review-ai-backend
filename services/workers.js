@@ -8,11 +8,9 @@ const { generate2LineAIReply, generateAutoPostText, generateAiPosterSvg } = requ
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Overlap guards to prevent concurrent runs
 let isAutoReplyRunning = false;
 let isAutoPostRunning = false;
 
-// Lean Queue & Backfill models defined right inside workers.js
 const reviewJobSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
@@ -62,6 +60,16 @@ const backfillStateSchema = new mongoose.Schema(
 
 const ReviewJob = mongoose.models.ReviewJob || mongoose.model('ReviewJob', reviewJobSchema);
 const BackfillState = mongoose.models.BackfillState || mongoose.model('BackfillState', backfillStateSchema);
+
+async function resolveAccessToken(user) {
+  try {
+    const refreshed = await getValidAccessToken(user);
+    if (refreshed) return refreshed;
+  } catch (err) {
+    console.warn('[Token Refresh Fallback]:', err.message);
+  }
+  return user.accessToken || null;
+}
 
 async function sendCriticalReviewAlert(targetEmail, locationName, reviewerName, starRating, comment, replyText) {
   try {
@@ -150,64 +158,72 @@ async function postReplyToGoogle(accessToken, reviewName, commentText) {
     body: JSON.stringify({ comment: commentText })
   });
 
-  if (res.ok) {
-    return { ok: true, status: res.status };
-  }
+  if (res.ok) return { ok: true, status: res.status };
 
   const errText = await res.text();
   return { ok: false, status: res.status, error: errText };
 }
 
-// Pages through reviews in 50-item chunks and indexes ALL unreplied reviews for visibility & queue readiness
+// Batch-scans 50 reviews per call using a single bulkWrite operation (scales cleanly to 1,00,000+ reviews)
 async function scanLocationReviewsChunk(user, loc, state) {
-  const accessToken = await getValidAccessToken(user);
-  if (!accessToken) return;
+  const accessToken = await resolveAccessToken(user);
+  if (!accessToken) {
+    state.lastError = 'Missing valid Google access token';
+    await state.save();
+    return;
+  }
 
   const data = await fetchReviewsPage(accessToken, loc.accountLocationPath, state.nextPageToken);
   const reviews = data.reviews || [];
   const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
   const isPro = loc.subscriptionStatus === 'pro';
 
+  const bulkOps = [];
+
   for (const r of reviews) {
     const reviewId = r.reviewId || (r.name ? r.name.split('/').pop() : '');
     const reviewName = r.name || `${loc.accountLocationPath}/reviews/${reviewId}`;
     if (!reviewId || !reviewName) continue;
 
-    // If review already has a reply on Google, mark any local pending job as done and skip
     if (r.reviewReply && r.reviewReply.comment) {
-      await ReviewJob.updateOne(
-        { locationId: loc.locationId, reviewId, status: 'pending' },
-        { $set: { status: 'done', processedAt: new Date() } }
-      );
+      bulkOps.push({
+        updateOne: {
+          filter: { locationId: loc.locationId, reviewId, status: 'pending' },
+          update: { $set: { status: 'done', processedAt: new Date() } }
+        }
+      });
       continue;
     }
 
     const createTime = r.createTime ? new Date(r.createTime) : new Date();
     const isUpcomingPro = isPro && createTime >= subscribedAt;
 
-    const upsertRes = await ReviewJob.updateOne(
-      { locationId: loc.locationId, reviewId },
-      {
-        $setOnInsert: {
-          userId: user._id,
-          locationId: loc.locationId,
-          accountLocationPath: loc.accountLocationPath,
-          reviewId,
-          reviewName,
-          reviewerName: r.reviewer?.displayName || 'Customer',
-          starRating: starRatingToNumber(r.starRating),
-          comment: (r.comment || '').slice(0, 1000),
-          createTime,
-          source: isUpcomingPro ? 'live' : 'backfill',
-          status: 'pending'
-        }
-      },
-      { upsert: true }
-    );
+    bulkOps.push({
+      updateOne: {
+        filter: { locationId: loc.locationId, reviewId },
+        update: {
+          $setOnInsert: {
+            userId: user._id,
+            locationId: loc.locationId,
+            accountLocationPath: loc.accountLocationPath,
+            reviewId,
+            reviewName,
+            reviewerName: r.reviewer?.displayName || 'Customer',
+            starRating: starRatingToNumber(r.starRating),
+            comment: (r.comment || '').slice(0, 1000),
+            createTime,
+            source: isUpcomingPro ? 'live' : 'backfill',
+            status: 'pending'
+          }
+        },
+        upsert: true
+      }
+    });
+  }
 
-    if (upsertRes.upsertedCount > 0) {
-      state.totalQueued += 1;
-    }
+  if (bulkOps.length > 0) {
+    const bulkRes = await ReviewJob.bulkWrite(bulkOps, { ordered: false });
+    state.totalQueued += bulkRes.upsertedCount || 0;
   }
 
   state.totalScanned += reviews.length;
@@ -218,7 +234,6 @@ async function scanLocationReviewsChunk(user, loc, state) {
   await state.save();
 }
 
-// Atomically deducts 1 credit from a location only when credits remain
 async function consumeOneCredit(userId, locationId) {
   const updated = await User.findOneAndUpdate(
     {
@@ -232,7 +247,6 @@ async function consumeOneCredit(userId, locationId) {
   return Boolean(updated);
 }
 
-// Processes up to `maxPerTick` oldest-first jobs when location has Pro (upcoming) or replyCredits > 0
 async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
   if (loc.autoReplyEnabled === false) return;
 
@@ -241,7 +255,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
   if (!isPro && !hasCredits) return;
 
   const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
-  const accessToken = await getValidAccessToken(user);
+  const accessToken = await resolveAccessToken(user);
   if (!accessToken) return;
 
   const supportEmail = settings?.supportEmail || '';
@@ -249,7 +263,6 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
   const isCriticalEmailEnabled = settings?.criticalAlerts?.email !== false;
 
   for (let i = 0; i < maxPerTick; i++) {
-    // If Pro with 0 credits, only pick upcoming reviews (createTime >= subscribedAt)
     const filter = isPro && (loc.replyCredits || 0) <= 0
       ? { locationId: loc.locationId, status: 'pending', createTime: { $gte: subscribedAt } }
       : { locationId: loc.locationId, status: 'pending' };
@@ -338,7 +351,6 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
       }
     }
 
-    // ~9 replies/min per location (safely under Google's 10 edits/min per profile limit)
     await sleep(6600);
   }
 }
@@ -349,7 +361,13 @@ cron.schedule('* * * * *', async () => {
   isAutoReplyRunning = true;
 
   try {
-    // Scan all connected users (including Free users with 0 credits so pending counts stay accurate)
+    // Recover any jobs left stuck in 'processing' if server restarted mid-tick
+    const fiveMinsAgo = new Date(Date.now() - 5 * 60 * 1000);
+    await ReviewJob.updateMany(
+      { status: 'processing', updatedAt: { $lt: fiveMinsAgo } },
+      { $set: { status: 'pending' } }
+    );
+
     const users = await User.find(
       { 'locations.0': { $exists: true } },
       { _id: 1 }
@@ -375,22 +393,21 @@ cron.schedule('* * * * *', async () => {
           });
         }
 
-        // Re-check page 1 periodically (every 5 mins) after initial full scan to catch brand-new reviews
-        const fiveMinsAgo = Date.now() - 5 * 60 * 1000;
         const needsFreshTopScan =
           state.scanCompleted &&
-          (!state.lastScannedAt || new Date(state.lastScannedAt).getTime() < fiveMinsAgo);
+          (!state.lastScannedAt || new Date(state.lastScannedAt).getTime() < fiveMinsAgo.getTime());
 
         if (!state.scanCompleted || needsFreshTopScan) {
           try {
             if (needsFreshTopScan) state.nextPageToken = null;
             await scanLocationReviewsChunk(userDoc, loc, state);
           } catch (scanErr) {
+            state.lastError = scanErr.message;
+            await state.save();
             console.error(`[ReviewQueue] Scan error for ${loc.locationId}:`, scanErr.message);
           }
         }
 
-        // Replies only execute if location has Pro (upcoming) or replyCredits > 0
         await processLocationQueue(userDoc, loc, settings, 8);
       }
     }
@@ -401,7 +418,7 @@ cron.schedule('* * * * *', async () => {
   }
 });
 
-// 2. Auto-Post Worker (Every 15 mins: :00, :15, :30, :45)
+// 2. Auto-Post Worker (Every 15 mins)
 cron.schedule('*/15 * * * *', async () => {
   if (isAutoPostRunning) return;
   isAutoPostRunning = true;
@@ -409,7 +426,6 @@ cron.schedule('*/15 * * * *', async () => {
   const now = new Date();
   const { hour: currentHour, minute: currentMinute, totalMinutes: currentTotalMinutes } = getCurrentISTMinutes(now);
   const formattedIST = `${String(currentHour).padStart(2, '0')}:${String(currentMinute).padStart(2, '0')} IST`;
-  console.log(`[Auto-Post Worker] Checking active configurations at ${formattedIST}...`);
 
   try {
     const activeConfigs = await AutoPostConfig.find({ enabled: true });
@@ -450,7 +466,6 @@ cron.schedule('*/15 * * * *', async () => {
       if (shouldPublish) {
         const businessName = targetLocation.locationName || 'Our Business';
         const businessCategory = targetLocation.category || 'Local Business';
-        console.log(`[Auto-Post] Processing scheduled post for "${businessName}" (Scheduled: ${config.preferredTime}, Triggered: ${formattedIST})`);
 
         try {
           const postText = await generateAutoPostText(businessName, businessCategory, config.topics, config.enableFestivals, config.enableReviewSpotlights);
@@ -474,12 +489,10 @@ cron.schedule('*/15 * * * *', async () => {
             savedHistoryItem.googlePostId = publishResult.googlePostId || null;
             config.lastPostedAt = now;
             await config.save();
-            console.log(`[Auto-Post Success] Successfully published post for business: ${businessName}`);
           } else {
             savedHistoryItem.status = 'FAILED';
             savedHistoryItem.errorDetails = publishResult.error;
             await config.save();
-            console.error(`[Auto-Post Failed] Failed for business: ${businessName} -`, publishResult.error);
           }
         } catch (postError) {
           console.error(`[Auto-Post Error] Processing error for business ${businessName}:`, postError.message);
