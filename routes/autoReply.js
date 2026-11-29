@@ -16,27 +16,42 @@ function findLocation(user, businessId) {
   );
 }
 
-async function countLiveUnrepliedReviews(user, loc) {
-  if (!loc?.accountLocationPath) return 0;
+async function fetchUnrepliedCountFromGoogle(user, loc) {
+  const parentPath = loc.accountLocationPath || loc.locationId;
+  if (!parentPath) return 0;
+
   try {
-    const accessToken = await getValidAccessToken(user);
+    const accessToken = (await getValidAccessToken(user)) || user.accessToken;
     if (!accessToken) return 0;
 
-    const res = await fetch(
-      `https://mybusiness.googleapis.com/v4/${loc.accountLocationPath}/reviews?pageSize=50`,
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json'
-        }
-      }
-    );
+    let totalUnreplied = 0;
+    let pageToken = null;
 
-    if (!res.ok) return 0;
-    const data = await res.json();
-    const reviews = data.reviews || [];
-    return reviews.filter((r) => !(r.reviewReply && r.reviewReply.comment)).length;
-  } catch (_) {
+    do {
+      const params = new URLSearchParams({ pageSize: '50' });
+      if (pageToken) params.set('pageToken', pageToken);
+
+      const response = await fetch(
+        `https://mybusiness.googleapis.com/v4/${parentPath}/reviews?${params.toString()}`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+          }
+        }
+      );
+
+      if (!response.ok) break;
+
+      const data = await response.json();
+      const reviews = data.reviews || [];
+      totalUnreplied += reviews.filter((r) => !(r.reviewReply && r.reviewReply.comment)).length;
+      pageToken = data.nextPageToken || null;
+    } while (pageToken);
+
+    return totalUnreplied;
+  } catch (err) {
+    console.warn('[API /auto-reply/status] Google unreplied count error:', err.message);
     return 0;
   }
 }
@@ -47,34 +62,42 @@ router.get('/status/:businessId', async (req, res) => {
     const { userId } = req.query;
     const { businessId } = req.params;
 
-    if (!userId) return res.status(400).json({ success: false, error: 'User ID is required.' });
+    if (!userId) {
+      return res.status(400).json({ success: false, error: 'User ID is required.' });
+    }
 
     const user = await User.findById(userId);
-    if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User not found.' });
+    }
 
     const loc = findLocation(user, businessId);
-    if (!loc) return res.status(404).json({ success: false, error: 'Location not found.' });
+    if (!loc) {
+      return res.status(404).json({ success: false, error: 'Location not found.' });
+    }
 
     const state = BackfillState
       ? await BackfillState.findOne({ locationId: loc.locationId }).lean()
       : null;
 
-    let pendingCount = 0;
+    let dbPendingCount = 0;
     let doneCount = 0;
     let failedCount = 0;
 
     if (ReviewJob) {
-      [pendingCount, doneCount, failedCount] = await Promise.all([
-        ReviewJob.countDocuments({ locationId: loc.locationId, status: { $in: ['pending', 'processing'] } }),
+      [dbPendingCount, doneCount, failedCount] = await Promise.all([
+        ReviewJob.countDocuments({
+          locationId: loc.locationId,
+          status: { $in: ['pending', 'processing'] }
+        }),
         ReviewJob.countDocuments({ locationId: loc.locationId, status: 'done' }),
         ReviewJob.countDocuments({ locationId: loc.locationId, status: 'failed' })
       ]);
     }
 
-    // If no queue jobs exist yet in DB, show live unreplied count from Google so the UI matches Reviews
-    if (pendingCount === 0 && doneCount === 0 && !state?.scanCompleted) {
-      pendingCount = await countLiveUnrepliedReviews(user, loc);
-    }
+    // Use queued DB count if active; otherwise fetch live unreplied reviews from Google
+    const pendingCount =
+      dbPendingCount > 0 ? dbPendingCount : await fetchUnrepliedCountFromGoogle(user, loc);
 
     const etaMinutes = pendingCount > 0 ? Math.ceil(pendingCount / 9) : 0;
 
@@ -111,13 +134,19 @@ router.post('/toggle/:businessId', async (req, res) => {
     const { userId, autoReplyEnabled } = req.body;
     const { businessId } = req.params;
 
-    if (!userId) return res.status(400).json({ success: false, error: 'User ID is required.' });
+    if (!userId) {
+      return res.status(400).json({ success: false, error: 'User ID is required.' });
+    }
 
     const user = await User.findById(userId);
-    if (!user) return res.status(404).json({ success: false, error: 'User not found.' });
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User not found.' });
+    }
 
     const loc = findLocation(user, businessId);
-    if (!loc) return res.status(404).json({ success: false, error: 'Location not found.' });
+    if (!loc) {
+      return res.status(404).json({ success: false, error: 'Location not found.' });
+    }
 
     loc.autoReplyEnabled = Boolean(autoReplyEnabled);
     await user.save();
