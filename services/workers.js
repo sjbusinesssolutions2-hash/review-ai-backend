@@ -42,7 +42,7 @@ reviewJobSchema.index({ locationId: 1, reviewId: 1 }, { unique: true });
 reviewJobSchema.index({ locationId: 1, status: 1, createTime: 1 });
 reviewJobSchema.index(
   { processedAt: 1 },
-  { expireAfterSeconds: 60 * 60 * 24 * 30, partialFilterExpression: { status: { $in: ['done', 'skipped'] } } }
+  { expireAfterSeconds: 60 * 60 * 24 * 7, partialFilterExpression: { status: { $in: ['done', 'skipped'] } } }
 );
 
 const backfillStateSchema = new mongoose.Schema(
@@ -333,9 +333,10 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
         loc.replyCredits = (loc.replyCredits || 0) + 1;
       }
       await ReviewJob.updateOne(
-        { _id: job._id },
-        { $set: { status: 'pending', lastError: 'AI reply generation returned empty' } }
-      );
+  { _id: job._id },
+  { $set: { status: 'done', comment: '', processedAt: new Date(), lastError: '' } }
+);
+
       console.warn(`[ReviewQueue] Empty AI reply for ${job.reviewId}`);
       continue;
     }
