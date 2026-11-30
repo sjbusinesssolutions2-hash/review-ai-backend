@@ -25,9 +25,21 @@ router.get('/businesses', async (req, res) => {
     const user = await User.findById(userId);
     if (!user) return res.status(404).json({ error: 'User not found' });
 
+    const now = new Date();
+    let dirty = false;
     const formattedBusinesses = [];
 
     for (const [idx, loc] of (user.locations || []).entries()) {
+      if (
+        loc.subscriptionStatus === 'pro' &&
+        loc.cancelAtPeriodEnd &&
+        loc.currentPeriodEnd &&
+        now > new Date(loc.currentPeriodEnd)
+      ) {
+        loc.subscriptionStatus = 'cancelled';
+        dirty = true;
+      }
+
       let liveCount = loc.reviewCount || 0;
       let liveRating = loc.rating || 5.0;
 
@@ -48,8 +60,14 @@ router.get('/businesses', async (req, res) => {
         rating: liveRating.toFixed(1),
         reviewCount: liveCount,
         address: loc.address || '',
-        subscriptionStatus: loc.subscriptionStatus || 'free'
+        subscriptionStatus: loc.subscriptionStatus || 'free',
+        currentPeriodEnd: loc.currentPeriodEnd || null,
+        cancelAtPeriodEnd: Boolean(loc.cancelAtPeriodEnd)
       });
+    }
+
+    if (dirty) {
+      await user.save();
     }
 
     res.json(formattedBusinesses);
@@ -112,4 +130,3 @@ router.post('/admin/reset-free-limit', async (req, res) => {
 });
 
 module.exports = router;
-              
