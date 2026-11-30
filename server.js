@@ -64,6 +64,7 @@ app.use('/api/auto-posts', require('./routes/autoPosts'));
 app.use('/api/auto-reply', require('./routes/autoReply'));
 app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/subscription', require('./routes/subscription'));
+app.use('/api/analytics', require('./routes/analytics'));
 
 // Root Health Check Route
 app.get('/', (req, res) => res.send('SJbs.AI Engine Live'));
