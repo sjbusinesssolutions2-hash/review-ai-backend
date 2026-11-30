@@ -66,6 +66,51 @@ async function applyCreditTopUp(userId, locationId, credits) {
   };
 }
 
+// GET /api/subscription/status?userId=...&locationId=...
+router.get('/status', async (req, res) => {
+  const { userId, locationId } = req.query;
+
+  if (!userId || !locationId) {
+    return res.status(400).json({ success: false, error: 'Missing userId or locationId' });
+  }
+
+  try {
+    const user = await User.findById(userId);
+    if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+
+    const loc = findLocation(user, locationId);
+    if (!loc) return res.status(404).json({ success: false, error: 'Location not found' });
+
+    if (
+      loc.subscriptionStatus === 'pro' &&
+      loc.cancelAtPeriodEnd &&
+      loc.currentPeriodEnd &&
+      new Date() > new Date(loc.currentPeriodEnd)
+    ) {
+      loc.subscriptionStatus = 'cancelled';
+      await user.save();
+    }
+
+    return res.json({
+      success: true,
+      location: {
+        locationId: loc.locationId,
+        locationName: loc.locationName || '',
+        subscriptionStatus: loc.subscriptionStatus || 'free',
+        billingCycle: loc.billingCycle || 'monthly',
+        subscribedAt: loc.subscribedAt || null,
+        currentPeriodEnd: loc.currentPeriodEnd || null,
+        cancelAtPeriodEnd: Boolean(loc.cancelAtPeriodEnd),
+        cancelledAt: loc.cancelledAt || null,
+        replyCredits: loc.replyCredits || 0
+      }
+    });
+  } catch (err) {
+    console.error('[API /subscription/status] Error:', err.message);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // POST /api/subscription/create-subscription
 // Creates a recurring Razorpay Subscription for PRO (monthly or yearly)
 router.post('/create-subscription', async (req, res) => {
