@@ -4,15 +4,48 @@ const User = require('../models/User');
 
 // In-memory cache: userId -> { expiresAt, payload }
 const analyticsCache = new Map();
-const CACHE_TTL_MS = 5 * 60 * 1000;
+const CACHE_TTL_MS = 15 * 60 * 1000;
 const BATCH_SIZE = 10;
+const BATCH_DELAY_MS = 150;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function parseStar(starStr) {
   const map = { FIVE: 5, FOUR: 4, THREE: 3, TWO: 2, ONE: 1 };
   return map[String(starStr || '').toUpperCase()] || Number(starStr) || 0;
 }
 
-async function fetchLocationReviews(accessToken, loc) {
+async function refreshGoogleAccessToken(user) {
+  if (!user.refreshToken || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    return null;
+  }
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: process.env.GOOGLE_CLIENT_ID,
+        client_secret: process.env.GOOGLE_CLIENT_SECRET,
+        refresh_token: user.refreshToken,
+        grant_type: 'refresh_token'
+      })
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data.access_token) {
+      user.accessToken = data.access_token;
+      await user.save();
+      return data.access_token;
+    }
+  } catch (err) {
+    console.warn('[Analytics] Token refresh failed:', err.message);
+  }
+  return null;
+}
+
+async function fetchLocationReviews(tokenRef, loc) {
   const parentPath = loc.accountLocationPath || loc.locationId;
   const events = [];
   let pageToken = '';
@@ -23,12 +56,26 @@ async function fetchLocationReviews(accessToken, loc) {
       url.searchParams.set('pageSize', '50');
       if (pageToken) url.searchParams.set('pageToken', pageToken);
 
-      const res = await fetch(url.toString(), {
+      let res = await fetch(url.toString(), {
         headers: {
-          Authorization: `Bearer ${accessToken}`,
+          Authorization: `Bearer ${tokenRef.token}`,
           'Content-Type': 'application/json'
         }
       });
+
+      if (res.status === 401 && !tokenRef.refreshed) {
+        tokenRef.refreshed = true;
+        const fresh = await refreshGoogleAccessToken(tokenRef.user);
+        if (fresh) {
+          tokenRef.token = fresh;
+          res = await fetch(url.toString(), {
+            headers: {
+              Authorization: `Bearer ${tokenRef.token}`,
+              'Content-Type': 'application/json'
+            }
+          });
+        }
+      }
 
       if (!res.ok) break;
       const data = await res.json();
@@ -38,7 +85,8 @@ async function fetchLocationReviews(accessToken, loc) {
         events.push({
           starRating: parseStar(r.starRating),
           createTime: r.createTime || r.updateTime || '',
-          replyTime: r.reviewReply ? (r.reviewReply.updateTime || r.updateTime || '') : ''
+          // Strict reply timestamp only (avoids miscounting old replies as current-period replies)
+          replyTime: r.reviewReply && r.reviewReply.updateTime ? r.reviewReply.updateTime : ''
         });
       }
 
@@ -72,14 +120,30 @@ router.get('/franchise', async (req, res) => {
     }
 
     const locations = user.locations || [];
+    const tokenRef = { token: user.accessToken, refreshed: false, user };
     const results = [];
 
     for (let i = 0; i < locations.length; i += BATCH_SIZE) {
       const slice = locations.slice(i, i + BATCH_SIZE);
-      const batchData = await Promise.all(
-        slice.map((loc) => fetchLocationReviews(user.accessToken, loc))
+      const settled = await Promise.allSettled(
+        slice.map((loc) => fetchLocationReviews(tokenRef, loc))
       );
-      results.push(...batchData);
+
+      settled.forEach((item, idx) => {
+        if (item.status === 'fulfilled') {
+          results.push(item.value);
+        } else {
+          results.push({
+            id: slice[idx].locationId,
+            name: slice[idx].locationName || 'Business Location',
+            reviews: []
+          });
+        }
+      });
+
+      if (i + BATCH_SIZE < locations.length) {
+        await sleep(BATCH_DELAY_MS);
+      }
     }
 
     const payload = {
