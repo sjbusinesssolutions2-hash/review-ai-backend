@@ -53,7 +53,7 @@ router.post('/activate', async (req, res) => {
 // POST /api/subscription/credits
 // Adds purchased reply credits and resets BackfillState so older unreplied reviews get scanned
 router.post('/credits', async (req, res) => {
-  const { userId, locationId, credits, autoTopUp } = req.body;
+  const { userId, locationId, credits } = req.body;
   const addedCredits = Number(credits) || 0;
 
   if (!userId || !locationId || addedCredits <= 0) {
@@ -71,12 +71,7 @@ router.post('/credits', async (req, res) => {
       return res.status(404).json({ success: false, error: 'Location not found' });
     }
 
-    const bonus = autoTopUp && !loc.autoTopUpBonusClaimed ? 25 : 0;
-    if (bonus > 0) {
-      loc.autoTopUpBonusClaimed = true;
-    }
-
-    loc.replyCredits = (loc.replyCredits || 0) + addedCredits + bonus;
+    loc.replyCredits = (loc.replyCredits || 0) + addedCredits;
     await user.save();
 
     const BackfillState = mongoose.models.BackfillState;
@@ -90,8 +85,7 @@ router.post('/credits', async (req, res) => {
     return res.json({
       success: true,
       locationId: loc.locationId,
-      replyCredits: loc.replyCredits,
-      bonusApplied: bonus
+      replyCredits: loc.replyCredits
     });
   } catch (err) {
     console.error('[API /subscription/credits] Error:', err.message);
