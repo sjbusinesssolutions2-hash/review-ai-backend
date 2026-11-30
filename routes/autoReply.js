@@ -29,10 +29,13 @@ async function resolveToken(user) {
   return user.accessToken || null;
 }
 
-async function countLiveUnrepliedReviews(user, loc, businessId, totalReviewCount = 0) {
+async function countLiveUnrepliedReviews(user, loc, businessId) {
   const parentPath = loc.accountLocationPath || businessId;
   const accessToken = await resolveToken(user);
   if (!accessToken || !parentPath) return 0;
+
+  const isProOnly = loc.subscriptionStatus === 'pro' && (loc.replyCredits || 0) <= 0;
+  const subscribedAt = loc.subscribedAt ? new Date(loc.subscribedAt) : new Date(0);
 
   let totalUnreplied = 0;
   let pageToken = null;
@@ -57,14 +60,25 @@ async function countLiveUnrepliedReviews(user, loc, businessId, totalReviewCount
 
     const data = await response.json();
     const fetchedReviews = data.reviews || [];
-    totalUnreplied += fetchedReviews.filter((r) => !(r.reviewReply && r.reviewReply.comment)).length;
+
+    for (const r of fetchedReviews) {
+      const hasReply = Boolean(r.reviewReply && r.reviewReply.comment);
+      if (hasReply) continue;
+
+      if (isProOnly) {
+        const createTime = r.createTime ? new Date(r.createTime) : new Date(0);
+        if (createTime < subscribedAt) continue;
+      }
+
+      totalUnreplied++;
+    }
+
+    // For Pro-only locations, only upcoming reviews matter—no need to paginate historical pages
+    if (isProOnly) break;
+
     pageToken = data.nextPageToken || null;
     pagesFetched++;
   } while (pageToken && pagesFetched < MAX_SYNC_PAGES);
-
-  if (pageToken && totalReviewCount > totalUnreplied) {
-    return totalReviewCount;
-  }
 
   return totalUnreplied;
 }
@@ -96,33 +110,20 @@ router.get('/status/:businessId', async (req, res) => {
       ? await BackfillState.findOne({ locationId: targetLocation.locationId }).lean()
       : null;
 
-    let dbPendingCount = 0;
     let doneCount = 0;
-
     if (ReviewJob) {
-      [dbPendingCount, doneCount] = await Promise.all([
-        ReviewJob.countDocuments({
-          locationId: targetLocation.locationId,
-          status: { $in: ['pending', 'processing'] }
-        }),
-        ReviewJob.countDocuments({
-          locationId: targetLocation.locationId,
-          status: 'done'
-        })
-      ]);
+      doneCount = await ReviewJob.countDocuments({
+        locationId: targetLocation.locationId,
+        status: 'done'
+      });
     }
 
-    let pendingCount = dbPendingCount;
-
-    // Live Google fallback when queue has 0 pending items and background scan hasn't completed
-    if (pendingCount === 0 && !state?.scanCompleted) {
-      pendingCount = await countLiveUnrepliedReviews(
-        user,
-        targetLocation,
-        businessId,
-        targetLocation.reviewCount || 0
-      );
-    }
+    // Always count actual unreplied reviews from Google so deleted replies update accurately
+    const pendingCount = await countLiveUnrepliedReviews(
+      user,
+      targetLocation,
+      businessId
+    );
 
     return res.json({
       success: true,
