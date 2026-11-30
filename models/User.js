@@ -22,7 +22,12 @@ const userSchema = new mongoose.Schema({
     reviewCount: { type: Number, default: 0 },
     address: { type: String, default: '' },
     subscriptionStatus: { type: String, default: 'free' },
+    billingCycle: { type: String, default: 'monthly' },
     subscribedAt: { type: Date, default: null },
+    currentPeriodEnd: { type: Date, default: null },
+    cancelAtPeriodEnd: { type: Boolean, default: false },
+    cancelledAt: { type: Date, default: null },
+    razorpaySubscriptionId: { type: String, default: '' },
     replyCredits: { type: Number, default: 0 },
     freeRepliesUsed: { type: Number, default: 0 },
     autoReplyEnabled: { type: Boolean, default: true }
