@@ -66,8 +66,13 @@ app.use('/api/notifications', require('./routes/notifications'));
 app.use('/api/subscription', require('./routes/subscription'));
 app.use('/api/analytics', require('./routes/analytics'));
 
-// Root Health Check Route
-app.get('/', (req, res) => res.send('SJbs.AI Engine Live'));
+// Health & Root Check Routes (supports GET and HEAD for cron monitors)
+app.all('/health', (req, res) => {
+  res.status(200).json({ ok: true, status: 'alive', ts: Date.now() });
+});
+app.all('/', (req, res) => {
+  res.status(200).send('SJbs.AI Engine Live');
+});
 
 // Start Server
 const PORT = process.env.PORT || 5000;
