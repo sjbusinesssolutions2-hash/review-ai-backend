@@ -74,8 +74,79 @@ async function resolveAccessToken(user) {
   return user.accessToken || null;
 }
 
-async function sendCriticalReviewAlert(targetEmail, locationName, reviewerName, starRating, comment, replyText) {
+function formatReplyWithSupportContact(replyText, supportEmail, supportPhone) {
+  const baseReply = String(replyText || '').trim();
+  const email = (supportEmail || '').trim();
+  const phone = (supportPhone || '').trim();
+
+  const hasEmail = Boolean(email);
+  const hasPhone = Boolean(phone);
+
+  // Scenario 4: Neither email nor phone is configured
+  if (!hasEmail && !hasPhone) {
+    if (!baseReply) {
+      return 'We are sorry to hear about your experience and are working to improve our service.';
+    }
+    const hasReachOutCue = /reach out|contact|support|team|assist|help|sorry/i.test(baseReply);
+    return hasReachOutCue
+      ? baseReply
+      : `${baseReply} We are sorry for the inconvenience and are looking into this with our team.`;
+  }
+
+  const missingEmail = hasEmail && !baseReply.toLowerCase().includes(email.toLowerCase());
+  const missingPhone = hasPhone && !baseReply.includes(phone);
+
+  if (!missingEmail && !missingPhone) {
+    return baseReply;
+  }
+
+  let contactSentence = '';
+  if (hasEmail && hasPhone) {
+    // Scenario 1: Both email and phone are present -> include both so customer can choose
+    const segments = [];
+    if (missingEmail) segments.push(`email us at ${email}`);
+    if (missingPhone) segments.push(`call or message us at ${phone}`);
+    contactSentence = `Please ${segments.join(' or ')} so we can make this right for you.`;
+  } else if (hasEmail && !hasPhone) {
+    // Scenario 2: Email found, phone not found
+    contactSentence = missingEmail
+      ? `Please email us at ${email} so our team can assist you directly.`
+      : '';
+  } else {
+    // Scenario 3: Phone found, email not found
+    contactSentence = missingPhone
+      ? `Please call or message us at ${phone} so our team can assist you directly.`
+      : '';
+  }
+
+  if (!baseReply) return contactSentence.trim();
+  if (!contactSentence) return baseReply;
+  return `${baseReply} ${contactSentence}`.trim();
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function sendCriticalReviewAlert(
+  targetEmail,
+  locationName,
+  reviewerName,
+  starRating,
+  comment,
+  replyText,
+  supportEmail = '',
+  supportPhone = ''
+) {
   try {
+    const contactLines = [];
+    if (supportEmail) contactLines.push(`<p><strong>Support Email:</strong> ${escapeHtml(supportEmail)}</p>`);
+    if (supportPhone) contactLines.push(`<p><strong>Support Phone:</strong> ${escapeHtml(supportPhone)}</p>`);
+
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -87,13 +158,14 @@ async function sendCriticalReviewAlert(targetEmail, locationName, reviewerName, 
         to: [targetEmail],
         subject: `🚨 Critical Review Alert (${starRating} Stars) - ${locationName}`,
         html: `
-          <h3>A low rating review was received on Google Maps for ${locationName}.</h3>
-          <p><strong>Reviewer:</strong> ${reviewerName}</p>
-          <p><strong>Rating:</strong> ${starRating} Stars</p>
-          <p><strong>Comment:</strong> ${comment || 'No comment provided'}</p>
+          <h3>A low rating review was received on Google Maps for ${escapeHtml(locationName)}.</h3>
+          <p><strong>Reviewer:</strong> ${escapeHtml(reviewerName)}</p>
+          <p><strong>Rating:</strong> ${escapeHtml(starRating)} Stars</p>
+          <p><strong>Comment:</strong> ${escapeHtml(comment || 'No comment provided')}</p>
+          ${contactLines.join('')}
           <hr />
           <p><strong>Automated AI Reply Sent:</strong></p>
-          <p><em>"${replyText}"</em></p>
+          <p><em>"${escapeHtml(replyText)}"</em></p>
         `
       })
     });
@@ -346,7 +418,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
     }
 
     const businessName = loc.locationName || 'Business';
-    const replyText = await generate2LineAIReply(
+    const rawReplyText = await generate2LineAIReply(
       businessName,
       job.reviewerName,
       job.starRating,
@@ -355,7 +427,7 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
       supportPhone
     );
 
-    if (!replyText) {
+    if (!rawReplyText) {
       if (needsCredit) {
         await User.updateOne(
           { _id: user._id, 'locations.locationId': loc.locationId },
@@ -370,6 +442,10 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
       console.warn(`[ReviewQueue] Empty AI reply for ${job.reviewId}`);
       continue;
     }
+
+    const replyText = job.starRating <= 3
+      ? formatReplyWithSupportContact(rawReplyText, supportEmail, supportPhone)
+      : rawReplyText;
 
     const pub = await postReplyToGoogle(accessToken, job.reviewName, replyText);
     if (pub.ok) {
@@ -390,7 +466,9 @@ async function processLocationQueue(user, loc, settings, maxPerTick = 8) {
           job.reviewerName,
           job.starRating,
           job.comment,
-          replyText
+          replyText,
+          supportEmail,
+          supportPhone
         );
       }
     } else {
