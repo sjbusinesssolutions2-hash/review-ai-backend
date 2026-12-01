@@ -578,7 +578,6 @@ cron.schedule('*/15 * * * *', async () => {
 
   try {
     const activeConfigs = await AutoPostConfig.find({ enabled: true });
-    console.log(`[Auto-Post Tick] (${formattedIST}) Active configs: ${activeConfigs.length}`);
     if (!activeConfigs.length) return;
 
     for (const config of activeConfigs) {
@@ -590,7 +589,6 @@ cron.schedule('*/15 * * * *', async () => {
 
       const prefTotalMinutes = prefHour * 60 + prefMinute;
       if (currentTotalMinutes < prefTotalMinutes) {
-        console.log(`[Auto-Post Skip] ${config.businessId}: waiting for ${config.preferredTime} IST (now ${formattedIST})`);
         continue;
       }
 
@@ -626,7 +624,6 @@ cron.schedule('*/15 * * * *', async () => {
       }
 
       if (!shouldPublish) {
-        console.log(`[Auto-Post Skip] ${targetLocation.locationName || config.businessId}: already posted for ${config.frequency} schedule`);
         continue;
       }
 
