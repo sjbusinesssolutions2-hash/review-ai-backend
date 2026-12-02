@@ -1,10 +1,70 @@
 const express = require('express');
 const router = express.Router();
 const passport = require('passport');
+const crypto = require('crypto');
 const { google } = require('googleapis');
+const User = require('../models/User');
 const { fetchLocationReviews } = require('../services/gbpService');
 
 const frontendBaseUrl = process.env.FRONTEND_URL || 'https://sjbusinesssolutions2-hash.github.io/review-ai-app';
+
+const DEMO_REVIEWER_EMAIL = (process.env.DEMO_REVIEWER_EMAIL || 'reviewer@sjbs.ai').trim().toLowerCase();
+const DEMO_REVIEWER_PASSWORD = (process.env.DEMO_REVIEWER_PASSWORD || 'Razorpay@2026').trim();
+
+function safeCompare(a, b) {
+  const bufA = Buffer.from(String(a || ''));
+  const bufB = Buffer.from(String(b || ''));
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function getOrCreateDemoReviewerUser() {
+  const demoGoogleId = 'demo_razorpay_reviewer_account';
+  let user = await User.findOne({ $or: [{ googleId: demoGoogleId }, { email: DEMO_REVIEWER_EMAIL }] });
+
+  const sampleLocations = [
+    {
+      locationId: 'locations/demo-loc-pro-01',
+      accountLocationPath: 'accounts/demo-acc-01/locations/demo-loc-pro-01',
+      locationName: 'SJbs Demo Flagship Store (Pro)',
+      rating: 4.8,
+      reviewCount: 142,
+      address: 'Alkapuri, Vadodara, Gujarat 390007',
+      subscriptionStatus: 'pro',
+      autoReplyEnabled: true,
+      replyCredits: 250
+    },
+    {
+      locationId: 'locations/demo-loc-free-02',
+      accountLocationPath: 'accounts/demo-acc-01/locations/demo-loc-free-02',
+      locationName: 'SJbs Demo Express Branch (Free)',
+      rating: 4.5,
+      reviewCount: 64,
+      address: 'SG Highway, Ahmedabad, Gujarat 380054',
+      subscriptionStatus: 'free',
+      autoReplyEnabled: false,
+      replyCredits: 5
+    }
+  ];
+
+  if (!user) {
+    user = new User({
+      googleId: demoGoogleId,
+      displayName: 'Razorpay Reviewer',
+      email: DEMO_REVIEWER_EMAIL,
+      avatar: '',
+      locations: sampleLocations
+    });
+    await user.save();
+  } else if (!Array.isArray(user.locations) || user.locations.length === 0) {
+    user.displayName = user.displayName || 'Razorpay Reviewer';
+    user.email = DEMO_REVIEWER_EMAIL;
+    user.locations = sampleLocations;
+    await user.save();
+  }
+
+  return user;
+}
 
 router.get('/google', passport.authenticate('google', {
   scope: [
@@ -94,6 +154,51 @@ router.get('/google/callback',
     }
   }
 );
+
+// Reviewer / Razorpay Verification Test Account Login
+router.post('/demo-login', async (req, res) => {
+  try {
+    if (process.env.DISABLE_DEMO_LOGIN === 'true') {
+      return res.status(403).json({ success: false, message: 'Demo reviewer login is currently disabled.' });
+    }
+
+    const { email, password, quickDemo } = req.body || {};
+    const isQuickDemo = quickDemo === true;
+
+    if (!isQuickDemo) {
+      const normalizedEmail = String(email || '').trim().toLowerCase();
+      const rawPassword = String(password || '').trim();
+
+      if (!safeCompare(normalizedEmail, DEMO_REVIEWER_EMAIL) || !safeCompare(rawPassword, DEMO_REVIEWER_PASSWORD)) {
+        return res.status(401).json({ success: false, message: 'Invalid test account email or password.' });
+      }
+    }
+
+    const demoUser = await getOrCreateDemoReviewerUser();
+
+    req.login(demoUser, (loginErr) => {
+      if (loginErr) {
+        console.warn('[Demo Login Session Notice]:', loginErr.message);
+      }
+
+      const userObj = demoUser.toObject ? demoUser.toObject() : { ...demoUser };
+      delete userObj.accessToken;
+      delete userObj.refreshToken;
+
+      const userName = encodeURIComponent(demoUser.displayName || 'Razorpay Reviewer');
+      const userEmail = encodeURIComponent(demoUser.email || DEMO_REVIEWER_EMAIL);
+
+      return res.status(200).json({
+        success: true,
+        user: userObj,
+        redirectUrl: `inbox.html?userId=${demoUser._id}&userName=${userName}&userEmail=${userEmail}`
+      });
+    });
+  } catch (err) {
+    console.error('[Demo Login Error]:', err);
+    return res.status(500).json({ success: false, message: 'Could not sign in to test account. Please try again.' });
+  }
+});
 
 router.get('/logout', (req, res) => {
   req.logout((err) => {
