@@ -24,26 +24,26 @@ async function getOrCreateDemoReviewerUser() {
 
   const sampleLocations = [
     {
-      locationId: 'locations/demo-loc-pro-01',
-      accountLocationPath: 'accounts/demo-acc-01/locations/demo-loc-pro-01',
-      locationName: 'SJbs Demo Flagship Store (Pro)',
+      locationId: 'locations/demo-loc-01',
+      accountLocationPath: 'accounts/demo-acc-01/locations/demo-loc-01',
+      locationName: 'SJbs Demo Store',
       rating: 4.8,
       reviewCount: 142,
       address: 'Alkapuri, Vadodara, Gujarat 390007',
-      subscriptionStatus: 'pro',
-      autoReplyEnabled: true,
-      replyCredits: 250
+      subscriptionStatus: 'free',
+      autoReplyEnabled: false,
+      replyCredits: 0
     },
     {
-      locationId: 'locations/demo-loc-free-02',
-      accountLocationPath: 'accounts/demo-acc-01/locations/demo-loc-free-02',
-      locationName: 'SJbs Demo Express Branch (Free)',
+      locationId: 'locations/demo-loc-02',
+      accountLocationPath: 'accounts/demo-acc-01/locations/demo-loc-02',
+      locationName: 'SJbs Demo Express Branch',
       rating: 4.5,
       reviewCount: 64,
       address: 'SG Highway, Ahmedabad, Gujarat 380054',
       subscriptionStatus: 'free',
       autoReplyEnabled: false,
-      replyCredits: 5
+      replyCredits: 0
     }
   ];
 
@@ -53,13 +53,26 @@ async function getOrCreateDemoReviewerUser() {
       displayName: 'Razorpay Reviewer',
       email: DEMO_REVIEWER_EMAIL,
       avatar: '',
+      subscriptionStatus: 'free',
       locations: sampleLocations
     });
     await user.save();
-  } else if (!Array.isArray(user.locations) || user.locations.length === 0) {
+  } else {
     user.displayName = user.displayName || 'Razorpay Reviewer';
     user.email = DEMO_REVIEWER_EMAIL;
-    user.locations = sampleLocations;
+    user.subscriptionStatus = 'free';
+    if (!Array.isArray(user.locations) || user.locations.length === 0) {
+      user.locations = sampleLocations;
+    } else {
+      user.locations = user.locations.map((loc) => {
+        const plain = loc.toObject ? loc.toObject() : { ...loc };
+        return {
+          ...plain,
+          subscriptionStatus: 'free',
+          autoReplyEnabled: false
+        };
+      });
+    }
     await user.save();
   }
 
