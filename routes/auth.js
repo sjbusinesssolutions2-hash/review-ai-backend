@@ -64,13 +64,9 @@ async function getOrCreateDemoReviewerUser() {
     if (!Array.isArray(user.locations) || user.locations.length === 0) {
       user.locations = sampleLocations;
     } else {
-      user.locations = user.locations.map((loc) => {
-        const plain = loc.toObject ? loc.toObject() : { ...loc };
-        return {
-          ...plain,
-          subscriptionStatus: 'free',
-          autoReplyEnabled: false
-        };
+      user.locations.forEach((loc) => {
+        loc.subscriptionStatus = 'free';
+        loc.autoReplyEnabled = false;
       });
     }
     await user.save();
