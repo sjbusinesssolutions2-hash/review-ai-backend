@@ -207,104 +207,113 @@ Instructions:
   }
 }
 
-// 2. Auto-Post Text (Dynamic Angle + Recent Memory Avoidance)
+// 2. Auto-Post Text (Dynamic Angle + High-Conversion Owner Voice + Recent Memory Avoidance)
 async function generateAutoPostText(locationName, category, topics, enableFestivals, enableReviewSpotlights) {
-  const bName = locationName || 'Our Business';
-  const bCat = category || 'Local Business';
+  const bName = (locationName || 'Our Business').trim();
+  const bCat = (category || 'Local Business').trim();
   const memKey = `${bName}::${bCat}`.toLowerCase();
   const memory = getRecentMemory(memKey);
 
   const now = new Date();
-  const currentDate = now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  const currentDate = now.toLocaleDateString('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
+  });
 
   let festivalContext = 'Disabled';
   if (enableFestivals) {
-    festivalContext = `ENABLED for today (${currentDate}). If there is a major SECULAR or NATIONAL non-religious day today (like Republic Day, Independence Day, Earth Day, New Year), or a relevant local weather/seasonal vibe (like summer care, monsoon prep, winter comfort), weave it in naturally. Strictly EXCLUDE all religious festivals or symbols.`;
+    festivalContext = `ENABLED for today (${currentDate}). Only if there is a major SECULAR or NATIONAL non-religious day today (such as Republic Day, Independence Day, Earth Day, or New Year), or a natural seasonal/weather moment (heat, monsoon, winter), weave it in smoothly. Strictly EXCLUDE all religious festivals, deities, or rituals.`;
   }
 
   const copyAngles = [
-    'Behind-the-scenes expertise & attention to detail in our daily service',
-    'Practical pro-tip or helpful advice every customer can benefit from',
-    'Seasonal / weather readiness check tailored to our customers',
-    'Quick spotlight on a signature offering or specialty we take pride in',
-    'Warm invitation to visit us in person for honest guidance or service',
-    'Celebrating quality standards, care, and lasting customer trust',
-    'What customers often overlook until it matters most'
+    'Practical advice or a quick check customers can use right away to avoid costly mistakes',
+    'Inside look at how we prep, inspect, or finish our work so customers know what to expect',
+    'Highlighting one specific service or specialty and who gets the most value from it',
+    'Seasonal or weather-related care tip relevant to local customers right now',
+    'Common myth or oversight in our industry—and the smarter way to handle it',
+    'Welcoming walk-ins and calls with clear, honest guidance before they commit',
+    'Showcasing consistent workmanship, reliability, and day-to-day care standards'
   ];
   const chosenAngle = pickUnseen(copyAngles, memory.angles);
 
   const avoidAnglesNote = memory.angles.length
-    ? `Recent angles already used (do NOT repeat these framing styles): ${memory.angles.join(' | ')}.`
+    ? `Do NOT repeat these recently used angles: ${memory.angles.join(' | ')}.`
     : '';
 
-  const prompt = `You are an expert social media copywriter for a business named "${bName}" (Category: ${bCat}).
-Write an authentic, fresh Google Business Profile post tailored specifically to this business:
+  const prompt = `You are a sharp, credible local marketing writer crafting a Google Business Profile post for "${bName}" (Category: ${bCat}).
+Make the post sound like a real, confident business owner—helpful, clear, and trustworthy, never cheesy or generic.
+
+Context:
 - Business Name: ${bName}
-- Business Category: ${bCat}
-- Today's Date: ${currentDate}
-- Topics/Focus: ${topics || 'General business highlights and customer service'}
-- Creative Angle for Today: ${chosenAngle}
+- Category: ${bCat}
+- Date: ${currentDate}
+- Topics / Focus: ${topics || 'Core services, quality standards, and helping local customers'}
+- Creative Angle: ${chosenAngle}
 - ${avoidAnglesNote}
-- Seasonal & Event Context: ${festivalContext}
-- Review Spotlight: ${enableReviewSpotlights ? 'Enabled (mention customer satisfaction subtly without quoting fake reviews)' : 'Disabled'}
+- Seasonal / Secular Occasion Context: ${festivalContext}
+- Customer Trust / Review Note: ${enableReviewSpotlights ? 'Enabled — subtly reflect strong customer trust/satisfaction without inventing quotes or fake numbers' : 'Disabled'}
 
-Requirements:
-1. Write 2 to 4 natural sentences as the real business owner.
-2. Vary your opening line completely—do NOT start with "Nothing beats..." or "It's always a proud moment...".
-3. Strictly NON-RELIGIOUS. Never mention religious festivals or rituals.
-4. Include 1 clear call-to-action (walk-ins or phone calls only, NO online booking) and 2 relevant hashtags.
-5. Output ONLY the final post text, no labels or quotes.`;
+Rules:
+1. Write 2 to 4 crisp, natural sentences. First sentence must hook the reader immediately without clichés like "Nothing beats...", "In today's fast-paced world...", or "It's always a proud moment...".
+2. Strictly NON-RELIGIOUS. Zero religious festivals, prayers, or symbols.
+3. End with 1 clear, natural call-to-action inviting walk-ins or a phone call (NO online booking links or booking claims), followed by 2 clean, relevant hashtags.
+4. Return ONLY the post text—no markdown, no labels, no quotation marks.`;
 
-  const text = await runAcrossKeysAndModels(prompt, 'Gemini AI - Post Text', 10000, 1.0);
+  const rawText = await runAcrossKeysAndModels(prompt, 'Gemini AI - Post Text', 10000, 0.9);
+  const cleanedText = String(rawText || '')
+    .replace(/^["'“”]+|["'“”]+$/g, '')
+    .trim();
+
   recordRecentMemory(memKey, { angle: chosenAngle });
-  return text.replace(/^["']|["']$/g, '');
+  return cleanedText;
 }
 
-// 3. Two-Step Art Director + SVG Illustrator (Orthogonal Matrix + Memory Avoidance)
+// 3. Two-Step Art Director + Editorial SVG Poster Generator
 async function generateAiPosterSvg(locationName, category, topics, enableFestivals) {
   if (!geminiKeys || geminiKeys.length === 0) {
     throw new Error('No valid Gemini API keys configured.');
   }
 
-  const bName = locationName || 'Our Business';
-  const bCat = category || 'Local Business';
+  const bName = (locationName || 'Our Business').trim();
+  const bCat = (category || 'Local Business').trim();
   const rawTopic = topics && topics.trim().length > 2 ? topics.trim() : bCat;
   const memKey = `${bName}::${bCat}`.toLowerCase();
   const memory = getRecentMemory(memKey);
 
   const now = new Date();
-  const currentDate = now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+  const currentDate = now.toLocaleDateString('en-US', {
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
+  });
 
+  // Clean, high-legibility editorial poster layouts (1200x900)
   const layouts = [
-    'Asymmetric split-screen: left 42% bold color panel with stacked minimal title, right 58% full-bleed scene',
-    'Top-to-bottom magazine composition: clean editorial title bar across the top or bottom with an expansive wide scene filling the rest',
-    'Left-column Swiss typographic poster: large clean headline on the left with layered scene/visuals occupying the right side',
-    'Full-bleed atmospheric scene with a clean floating lower caption strip and open breathing space',
-    'Diagonal two-zone composition splitting the canvas at an angle between scene and clean title space',
-    'Asymmetric corner-anchored scene with generous open negative space framing minimal typography'
+    'Left editorial typography column (x: 72..520) with bold headline, short subline, and business name; right focal vector scene (x: 560..1128) inside a crisp rounded frame',
+    'Top clean header band with business name & category tag, bold short headline on upper-left, and a wide cohesive hero scene across the lower/right canvas',
+    'Split two-panel modern poster: deep rich left panel with crisp white typography and warm accent bar; bright editorial right panel with a clean, uncluttered focal illustration',
+    'Bottom editorial caption bar across a structured visual scene: crisp high-contrast title & business name anchored cleanly with generous whitespace around the subject'
   ];
 
   const cameras = [
-    'Wide environmental perspective showing context and depth',
-    'Close-up angled view highlighting tactile materials and craft',
-    'Elevated three-quarter angle across the workspace or setting',
-    'Low-angle perspective looking upward toward warm light',
-    'Over-the-shoulder action framing with foreground depth'
+    'Clean front-facing editorial hero view with clear silhouette and balanced proportions',
+    'Slightly angled 3/4 studio-style perspective with clear depth layers and zero clutter',
+    'Overhead / tabletop flat-lay or architectural elevation with neat alignment'
   ];
 
   const lightingOptions = [
-    'Crisp morning daylight with soft natural shadows',
-    'Warm golden-hour rim light and rich atmospheric depth',
-    'Bright airy high-key natural light with clean contrast',
-    'Soft overcast window light with gentle tonal gradients',
-    'Warm afternoon light with distinct directional shadows'
+    'Bright studio daylight with soft directional shadows and clean highlights',
+    'Warm late-afternoon sunlight with rich depth and gentle shadow falloff',
+    'Crisp gallery lighting with subtle gradients and high-contrast readability'
   ];
 
   const mediums = [
-    'Layered paper-cut / architectural depth vector illustration',
-    'Mid-century editorial print style with clean vector contours',
-    'Modern crisp vector illustration with multi-stop gradients',
-    'Tactile textured vector artwork with subtle grain'
+    'Clean modern editorial vector illustration with smooth gradients, crisp geometric accents, and refined depth',
+    'Swiss-inspired contemporary brand graphic with bold typography, structured panels, and clean vector forms',
+    'Refined flat-plus-depth vector artwork with subtle layered shadows and balanced negative space'
   ];
 
   const chosenLayout = pickUnseen(layouts, memory.layouts);
@@ -313,38 +322,59 @@ async function generateAiPosterSvg(locationName, category, topics, enableFestiva
   const chosenMedium = pickUnseen(mediums, memory.mediums);
 
   const festivalContext = enableFestivals
-    ? `Subtly reflect ${currentDate} season/weather or non-religious occasion in mood/colors (NO religious symbols).`
-    : 'Timeless, business-appropriate mood.';
+    ? `If ${currentDate} has a major secular/national day or clear seasonal feel, reflect it subtly in mood/color tone only—never religious symbols.`
+    : 'Clean, timeless business mood suited to everyday local marketing.';
 
   const bannedRecentNote = [
-    memory.layouts.length ? `Do NOT use these recent layouts: ${memory.layouts.join(' ; ')}.` : '',
-    memory.lighting.length ? `Do NOT use these recent lighting setups: ${memory.lighting.join(' ; ')}.` : ''
-  ].filter(Boolean).join(' ');
+    memory.layouts.length ? `Avoid these recent layouts: ${memory.layouts.join(' ; ')}.` : '',
+    memory.lighting.length ? `Avoid these recent lighting moods: ${memory.lighting.join(' ; ')}.` : ''
+  ]
+    .filter(Boolean)
+    .join(' ');
 
-  // Step 1: Art Director creates a fresh, non-repetitive scene brief
-  const artDirectorPrompt = `You are an Art Director creating a completely fresh 1200x900 visual brief for a business.
+  // Step 1: Art Director builds a structured, high-clarity visual brief
+  const artDirectorPrompt = `You are a senior brand Art Director designing a clean, commercial-grade 1200x900 SVG promotional poster for a local business.
+
+Inputs:
 - Business Name: "${bName}"
 - Business Category: "${bCat}"
 - Focus Topic: "${rawTopic}"
-- Seasonal Note: ${festivalContext}
-- Assigned Layout: ${chosenLayout}
-- Assigned Camera: ${chosenCamera}
-- Assigned Lighting: ${chosenLighting}
-- Assigned Medium: ${chosenMedium}
+- Mood / Season: ${festivalContext}
+- Layout Direction: ${chosenLayout}
+- Camera / Perspective: ${chosenCamera}
+- Lighting: ${chosenLighting}
+- Visual Style: ${chosenMedium}
 ${bannedRecentNote}
 
-STRICT RULES:
-- Never put a lone centered badge, circular emblem, corner brackets, or dark spotlight icon unless specifically requested above.
-- Keep text minimal: ONLY "${bName}" and one short 2-to-4 word title/tagline. No paragraphs, lists, grids, or star ratings.
-- Output ONLY valid JSON (no markdown fences) with keys:
-  "shortTitle" (string, 2-4 words),
-  "subjectAndAction" (string, 1-2 sentences tailored to "${bName}" / "${bCat}" / "${rawTopic}"),
-  "palette" (array of 4 hex color strings: [bg, secondary, accent, text])`;
+Design Rules for Sellable Quality:
+- Keep the visual focused on 1 or 2 clear, well-proportioned focal elements related to "${rawTopic}" / "${bCat}"—never scatter tiny random shapes or messy micro-details.
+- Avoid drawing complex human hands/fingers or tiny unreadable text; use clean objects, tools, environments, and bold editorial framing instead.
+- Text must be crisp and scannable even in small thumbnails:
+  * "headline": 2 to 4 strong words (e.g., "Craft You Can Trust", "Built For Everyday Care")
+  * "subline": 3 to 6 short words (e.g., "Precision service for local businesses")
+- Choose a cohesive 4-color palette [background, primarySurface, accent, ink] with strong contrast so text is effortlessly readable.
+
+Output ONLY valid JSON (no markdown code fences, no commentary) with exact keys:
+{
+  "headline": "string (2-4 words)",
+  "subline": "string (3-6 words)",
+  "focalSubject": "string (1-2 clear sentences describing the main visual elements and arrangement)",
+  "palette": ["#hex1", "#hex2", "#hex3", "#hex4"]
+}`;
+
+  const fallbackHeadline =
+    rawTopic
+      .split(/[,|-]/)[0]
+      .trim()
+      .split(/\s+/)
+      .slice(0, 4)
+      .join(' ') || 'Quality Service';
 
   let brief = {
-    shortTitle: rawTopic.split(',')[0].trim().slice(0, 26) || 'Craft & Care',
-    subjectAndAction: `Authentic scene tailored to ${bName} (${bCat}) focusing on ${rawTopic}.`,
-    palette: ['#f8f5ee', '#1e3a2f', '#d97706', '#1c1917']
+    headline: fallbackHeadline.slice(0, 28),
+    subline: `Trusted ${bCat} support`,
+    focalSubject: `Clean, well-balanced editorial illustration representing ${rawTopic} for ${bCat}, with clear shapes, generous spacing, and warm depth.`,
+    palette: ['#f8fafc', '#0f172a', '#2563eb', '#0f172a']
   };
 
   try {
@@ -352,61 +382,86 @@ STRICT RULES:
       artDirectorPrompt,
       'Gemini AI - Art Director',
       12000,
-      1.0,
+      0.85,
       (raw) => {
-        const cleaned = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+        const cleaned = String(raw || '')
+          .replace(/```(?:json)?/gi, '')
+          .replace(/```/g, '')
+          .trim();
         const match = cleaned.match(/\{[\s\S]*\}/);
         if (!match) return null;
         const parsed = JSON.parse(match[0]);
-        if (parsed && parsed.subjectAndAction && Array.isArray(parsed.palette) && parsed.palette.length >= 4) {
+        const validHex = (h) => typeof h === 'string' && /^#[0-9a-fA-F]{6}$/.test(h.trim());
+        if (
+          parsed &&
+          parsed.focalSubject &&
+          Array.isArray(parsed.palette) &&
+          parsed.palette.length >= 4 &&
+          parsed.palette.slice(0, 4).every(validHex)
+        ) {
           return parsed;
         }
         return null;
       }
     );
+
     brief = {
-      shortTitle: String(briefRaw.shortTitle || brief.shortTitle).slice(0, 32),
-      subjectAndAction: String(briefRaw.subjectAndAction),
-      palette: briefRaw.palette.slice(0, 4)
+      headline: String(briefRaw.headline || brief.headline).trim().slice(0, 30),
+      subline: String(briefRaw.subline || brief.subline).trim().slice(0, 44),
+      focalSubject: String(briefRaw.focalSubject).trim(),
+      palette: briefRaw.palette.slice(0, 4).map((h) => h.trim())
     };
   } catch (err) {
     console.log(`[Gemini AI - Art Director] Using fallback brief: ${err.message}`);
   }
 
-  const [bgCol, secCol, accCol, txtCol] = brief.palette;
+  const [bgCol, surfaceCol, accentCol, inkCol] = brief.palette;
 
-  // Step 2: SVG Illustrator renders the brief using the 5-part formula
-  const svgPrompt = `Generate a clean, realistic 1200x900 SVG poster using this 5-part formula:
-[Subject & Action] + [Realistic Shading & Lighting] + [Texture & Material Detail] + [Composition & Camera/Angle] + [SVG / Vector Specs]
+  // Step 2: SVG Illustrator renders clean, structured vector graphics & crisp typography
+  const svgPrompt = `Create a crisp, modern, commercial-grade 1200x900 SVG poster graphic.
 
-1. [Subject & Action]: ${brief.subjectAndAction}
-2. [Realistic Shading & Lighting]: ${chosenLighting}. Use multi-stop <linearGradient> and <radialGradient> fills for depth.
-3. [Texture & Material Detail]: ${chosenMedium}. Palette: background ${bgCol}, surface ${secCol}, accent ${accCol}, text ${txtCol}. Add subtle SVG <filter> grain/texture where fitting.
-4. [Composition & Camera/Angle]: ${chosenCamera} with layout: ${chosenLayout}.
-5. [SVG / Vector Specs]: Clean scalable vector paths, sharp contours, layered <g> groups, 1200x900 viewBox.
+Creative Brief:
+- Business Name: "${bName}"
+- Headline: "${brief.headline}"
+- Subline: "${brief.subline}"
+- Focal Subject & Scene: ${brief.focalSubject}
+- Layout: ${chosenLayout}
+- Camera / Angle: ${chosenCamera}
+- Lighting: ${chosenLighting}
+- Style: ${chosenMedium}
 
-MINIMAL TEXT (ONLY THESE TWO):
-- "${bName}"
-- "${brief.shortTitle}"
-No extra text blocks, badges, ratings, or religious symbols.
+Palette & Typography Specs:
+- Background: ${bgCol}
+- Primary Surface / Card Fill: ${surfaceCol}
+- Accent Color: ${accentCol}
+- Primary Ink / Text Color: ${inkCol}
+- Use <defs> with clean <linearGradient> and soft drop shadow <filter> (feDropShadow) for depth.
+- Keep text bold, large, and high-contrast so it stays sharp even at small thumbnail sizes.
+- Allowed visible text in the entire SVG: ONLY "${bName}", "${brief.headline}", and "${brief.subline}". Do NOT add extra paragraphs, tag clouds, badges, stars, or religious symbols.
+- Keep every <text> element cleanly inside viewBox="0 0 1200 900" with generous padding (at least 64px from edges) and never overlapping the focal illustration.
+- Escape "&" as "&amp;" in all text and attributes.
 
-STRICT OUTPUT:
-- Return ONLY raw <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">...</svg> with zero markdown fences or explanations.
-- Start with <rect width="1200" height="900" fill="${bgCol}"/>, keep text inside x=70..1130 and y=80..840, and escape "&" as "&amp;".`;
+Output ONLY the raw <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">...</svg> markup with no markdown fences or extra text.`;
 
   const svg = await runAcrossKeysAndModels(
     svgPrompt,
     'Gemini AI - SVG',
-    20000,
-    1.0,
+    22000,
+    0.85,
     (raw) => {
-      const cleaned = raw.replace(/```(?:xml|svg|html)?/gi, '').replace(/```/g, '').trim();
+      const cleaned = String(raw || '')
+        .replace(/```(?:xml|svg|html)?/gi, '')
+        .replace(/```/g, '')
+        .trim();
       const svgMatch = cleaned.match(/<svg[\s\S]*?<\/svg>/i);
       if (!svgMatch || !svgMatch[0]) return null;
 
       let out = svgMatch[0].trim();
       if (!/xmlns=/.test(out)) {
         out = out.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+      }
+      if (!/viewBox=/.test(out)) {
+        out = out.replace('<svg', '<svg viewBox="0 0 1200 900"');
       }
       out = out.replace(/class="([^"]*)"\s+class="[^"]*"/g, 'class="$1"');
       out = out.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
