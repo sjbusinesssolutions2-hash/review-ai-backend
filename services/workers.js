@@ -568,7 +568,7 @@ cron.schedule('* * * * *', async () => {
 });
 
 // 2. Auto-Post Worker (Every 15 mins)
-cron.schedule('*/15 * * * *', async () => {
+cron.schedule('*/5 * * * *', async () => {
   if (isAutoPostRunning) return;
   isAutoPostRunning = true;
 
