@@ -175,15 +175,7 @@ async function runAcrossKeysAndModels(
   throw new Error(`${logTag} failed across all keys and models (${lastError}).`);
 }
 
-function escapeXmlText(str) {
-  return String(str || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function isBalancedTagSvg(svgStr) {
+function isValidAiSvg(svgStr) {
   if (!/<svg\b[^>]*>[\s\S]*<\/svg>\s*$/i.test(svgStr)) return false;
 
   const noComments = svgStr
@@ -197,30 +189,6 @@ function isBalancedTagSvg(svgStr) {
   if (/<(?:script|foreignObject|iframe|object|embed)\b/i.test(noComments)) return false;
 
   return true;
-}
-
-function buildSafeFallbackSvg(
-  titleText,
-  subtitleText,
-  bgHex = '#1b3b2b',
-  accentHex = '#d96b27'
-) {
-  const safeBg = /^#[0-9a-fA-F]{6}$/.test(bgHex) ? bgHex : '#1b3b2b';
-  const safeAccent = /^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '#d96b27';
-
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">
-  <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="${safeBg}" />
-      <stop offset="100%" stop-color="#111827" />
-    </linearGradient>
-  </defs>
-  <rect width="1200" height="900" fill="url(#bgGrad)" />
-  <rect x="72" y="72" width="1056" height="756" rx="24" fill="none" stroke="${safeAccent}" stroke-width="3" opacity="0.75" />
-  <rect x="120" y="290" width="120" height="8" rx="4" fill="${safeAccent}" />
-  <text x="120" y="370" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="56" font-weight="700">${escapeXmlText(String(titleText || 'Built To Perform').slice(0, 34))}</text>
-  <text x="120" y="435" fill="#e5e7eb" font-family="Arial, Helvetica, sans-serif" font-size="28">${escapeXmlText(String(subtitleText || '').slice(0, 64))}</text>
-</svg>`;
 }
 
 // 1. Review Replies (Model-outer, Key-inner rotation)
@@ -536,56 +504,46 @@ Craft & Legibility Requirements:
 
 Output ONLY raw <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">...</svg> with no markdown fences or commentary.`;
 
-  let svg;
-  try {
-    svg = await runAcrossKeysAndModels(
-      svgPrompt,
-      'Gemini AI - SVG',
-      22000,
-      0.95,
-      (raw) => {
-        const cleaned = String(raw || '')
-          .replace(/```(?:xml|svg|html)?/gi, '')
-          .replace(/```/g, '')
-          .trim();
-        const svgMatch = cleaned.match(/<svg\b[\s\S]*?<\/svg>/i);
-        if (!svgMatch || !svgMatch[0]) return null;
+  const svg = await runAcrossKeysAndModels(
+    svgPrompt,
+    'Gemini AI - SVG',
+    22000,
+    0.95,
+    (raw) => {
+      const cleaned = String(raw || '')
+        .replace(/```(?:xml|svg|html)?/gi, '')
+        .replace(/```/g, '')
+        .trim();
+      const svgMatch = cleaned.match(/<svg\b[\s\S]*?<\/svg>/i);
+      if (!svgMatch || !svgMatch[0]) return null;
 
-        let out = svgMatch[0].trim();
-        if (!/\bxmlns=/.test(out)) {
-          out = out.replace(/<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"');
-        }
-        if (!/\bviewBox=/.test(out)) {
-          out = out.replace(/<svg\b/, '<svg viewBox="0 0 1200 900"');
-        }
-        if (!/\bwidth=/.test(out)) {
-          out = out.replace(/<svg\b/, '<svg width="1200"');
-        }
-        if (!/\bheight=/.test(out)) {
-          out = out.replace(/<svg\b/, '<svg height="900"');
-        }
-
-        out = out.replace(
-          /(<[^>]+?)\bclass="([^"]*)"([^>]*?)\bclass="[^"]*"/gi,
-          '$1class="$2"$3'
-        );
-        out = out.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
-        out = out.replace(/(<text\b[^>]*>)([\s\S]*?)(<\/text>)/gi, (_, open, body, close) => {
-          const safeBody = body.replace(/<(?![a-zA-Z/!])/g, '&lt;');
-          return `${open}${safeBody}${close}`;
-        });
-
-        return isBalancedTagSvg(out) ? out : null;
+      let out = svgMatch[0].trim();
+      if (!/\bxmlns=/.test(out)) {
+        out = out.replace(/<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"');
       }
-    );
-  } catch (err) {
-    console.warn(`[Gemini AI - SVG] Using fallback SVG: ${err.message}`);
-    svg = buildSafeFallbackSvg(brief.headline, brief.subline, bgCol, accentCol);
-  }
+      if (!/\bviewBox=/.test(out)) {
+        out = out.replace('<svg', '<svg viewBox="0 0 1200 900"');
+      }
+      if (!/\bwidth=/.test(out)) {
+        out = out.replace('<svg', '<svg width="1200"');
+      }
+      if (!/\bheight=/.test(out)) {
+        out = out.replace('<svg', '<svg height="900"');
+      }
 
-  if (!svg || !isBalancedTagSvg(svg)) {
-    svg = buildSafeFallbackSvg(brief.headline, brief.subline, bgCol, accentCol);
-  }
+      out = out.replace(
+        /(<[^>]+?)\bclass="([^"]*)"([^>]*?)\bclass="[^"]*"/gi,
+        '$1class="$2"$3'
+      );
+      out = out.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
+      out = out.replace(/(<text\b[^>]*>)([\s\S]*?)(<\/text>)/gi, (_, open, body, close) => {
+        const safeBody = body.replace(/<(?![a-zA-Z/!])/g, '&lt;');
+        return `${open}${safeBody}${close}`;
+      });
+
+      return isValidAiSvg(out) ? out : null;
+    }
+  );
 
   recordRecentMemory(memKey, {
     layout: chosenLayout,
