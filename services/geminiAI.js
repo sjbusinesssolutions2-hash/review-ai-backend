@@ -271,6 +271,7 @@ Rules:
 }
 
 // 3. Two-Step Art Director + Editorial SVG Poster Generator
+// 3. Two-Step Art Director + Distinct Editorial SVG Poster Generator
 async function generateAiPosterSvg(locationName, category, topics, enableFestivals) {
   if (!geminiKeys || geminiKeys.length === 0) {
     throw new Error('No valid Gemini API keys configured.');
@@ -282,6 +283,10 @@ async function generateAiPosterSvg(locationName, category, topics, enableFestiva
   const memKey = `${bName}::${bCat}`.toLowerCase();
   const memory = getRecentMemory(memKey);
 
+  // Ensure arrays exist even if getRecentMemory only initializes layouts/lighting/mediums
+  memory.headlines = memory.headlines || [];
+  memory.scenes = memory.scenes || [];
+
   const now = new Date();
   const currentDate = now.toLocaleDateString('en-US', {
     weekday: 'long',
@@ -290,91 +295,92 @@ async function generateAiPosterSvg(locationName, category, topics, enableFestiva
     day: 'numeric'
   });
 
-  // Clean, high-legibility editorial poster layouts (1200x900)
+  // 1. Structural Layouts (6 distinct poster architectures)
   const layouts = [
-    'Left editorial typography column (x: 72..520) with bold headline, short subline, and business name; right focal vector scene (x: 560..1128) inside a crisp rounded frame',
-    'Top clean header band with business name & category tag, bold short headline on upper-left, and a wide cohesive hero scene across the lower/right canvas',
-    'Split two-panel modern poster: deep rich left panel with crisp white typography and warm accent bar; bright editorial right panel with a clean, uncluttered focal illustration',
-    'Bottom editorial caption bar across a structured visual scene: crisp high-contrast title & business name anchored cleanly with generous whitespace around the subject'
+    'Asymmetric split-screen: left 42% solid rich color panel with stacked white headline & business name, right 58% full-bleed framed scene',
+    'Top-to-bottom editorial magazine layout: crisp header bar with business name, bold wide headline across upper third, expansive scene filling bottom two-thirds',
+    'Swiss grid poster: large clean typography anchored on left column with subtle accent rule, layered geometric scene occupying right half',
+    'Floating dark/light bottom caption card over an atmospheric full-bleed background scene with generous upper breathing space',
+    'Diagonal architectural split: angled divider separating clean typographic zone from a detailed craft/service scene',
+    'Framed gallery card: generous outer border margin, bold headline top-left, focal multi-object composition bottom-right'
   ];
 
-  const cameras = [
-    'Clean front-facing editorial hero view with clear silhouette and balanced proportions',
-    'Slightly angled 3/4 studio-style perspective with clear depth layers and zero clutter',
-    'Overhead / tabletop flat-lay or architectural elevation with neat alignment'
+  // 2. Scene Directives (forces different subjects instead of the same single centered object)
+  const sceneDirectives = [
+    'Macro close-up detail shot focusing on craftsmanship, textures, tools, and fine materials in action',
+    'Organized workbench / service counter flat-lay or angled tabletop arrangement of 3–4 authentic industry tools and materials',
+    'Before-and-after / care-and-restoration contrast showing careful preparation, maintenance, and finished quality',
+    'Environment & atmosphere scene showing the workshop, studio, or customer space bathed in directional light',
+    'Dynamic angled action composition showing precision equipment, protective gear, or finished signature work',
+    'Minimalist still-life arrangement pairing the core item with authentic accessories and clean geometric framing'
+  ];
+
+  // 3. Distinct Color Moods (prevents identical cream/navy repeats)
+  const colorMoods = [
+    'Warm sandstone & deep forest green with burnt terracotta accent',
+    'Crisp slate charcoal & warm amber gold on clean off-white',
+    'Rich cobalt blue & warm ivory with energetic coral-orange accent',
+    'Deep espresso brown & sage olive on soft warm parchment',
+    'Modern midnight teal & brass yellow on cool alabaster',
+    'Bold crimson-brick & charcoal ink on clean studio stone'
   ];
 
   const lightingOptions = [
-    'Bright studio daylight with soft directional shadows and clean highlights',
-    'Warm late-afternoon sunlight with rich depth and gentle shadow falloff',
-    'Crisp gallery lighting with subtle gradients and high-contrast readability'
-  ];
-
-  const mediums = [
-    'Clean modern editorial vector illustration with smooth gradients, crisp geometric accents, and refined depth',
-    'Swiss-inspired contemporary brand graphic with bold typography, structured panels, and clean vector forms',
-    'Refined flat-plus-depth vector artwork with subtle layered shadows and balanced negative space'
+    'Crisp morning sunlight casting clean diagonal window shadows',
+    'Warm golden-hour side lighting with rich depth gradients',
+    'Bright high-key studio daylight with soft contact shadows',
+    'Moody dramatic workshop spotlighting with warm rim highlights'
   ];
 
   const chosenLayout = pickUnseen(layouts, memory.layouts);
-  const chosenCamera = cameras[Math.floor(Math.random() * cameras.length)];
+  const chosenScene = pickUnseen(sceneDirectives, memory.scenes);
+  const chosenMood = colorMoods[Math.floor(Math.random() * colorMoods.length)];
   const chosenLighting = pickUnseen(lightingOptions, memory.lighting);
-  const chosenMedium = pickUnseen(mediums, memory.mediums);
 
   const festivalContext = enableFestivals
-    ? `If ${currentDate} has a major secular/national day or clear seasonal feel, reflect it subtly in mood/color tone only—never religious symbols.`
-    : 'Clean, timeless business mood suited to everyday local marketing.';
+    ? `Subtly reflect ${currentDate} season/weather or non-religious occasion in mood/colors (strictly NO religious symbols).`
+    : 'Timeless, authentic commercial mood.';
 
-  const bannedRecentNote = [
-    memory.layouts.length ? `Avoid these recent layouts: ${memory.layouts.join(' ; ')}.` : '',
-    memory.lighting.length ? `Avoid these recent lighting moods: ${memory.lighting.join(' ; ')}.` : ''
+  const avoidNotes = [
+    memory.headlines.length ? `BANNED HEADLINES (already used—write something completely fresh): ${memory.headlines.join(' | ')}.` : '',
+    memory.scenes.length ? `BANNED SCENES (already used—do NOT repeat): ${memory.scenes.join(' | ')}.` : '',
+    memory.layouts.length ? `Avoid these recent layouts: ${memory.layouts.join(' ; ')}.` : ''
   ]
     .filter(Boolean)
-    .join(' ');
+    .join('\n');
 
-  // Step 1: Art Director builds a structured, high-clarity visual brief
-  const artDirectorPrompt = `You are a senior brand Art Director designing a clean, commercial-grade 1200x900 SVG promotional poster for a local business.
+  // Step 1: Art Director creates a completely unique brief tailored to the specific topic & angle
+  const artDirectorPrompt = `You are a senior brand Art Director designing a unique 1200x900 commercial SVG poster for "${bName}" (Category: "${bCat}").
 
-Inputs:
-- Business Name: "${bName}"
-- Business Category: "${bCat}"
+Today's Creative Brief Inputs:
 - Focus Topic: "${rawTopic}"
-- Mood / Season: ${festivalContext}
-- Layout Direction: ${chosenLayout}
-- Camera / Perspective: ${chosenCamera}
-- Lighting: ${chosenLighting}
-- Visual Style: ${chosenMedium}
-${bannedRecentNote}
+- Mandatory Scene Approach: ${chosenScene}
+- Mandatory Layout Architecture: ${chosenLayout}
+- Color Mood Direction: ${chosenMood}
+- Lighting Direction: ${chosenLighting}
+- Seasonal Note: ${festivalContext}
+${avoidNotes}
 
-Design Rules for Sellable Quality:
-- Keep the visual focused on 1 or 2 clear, well-proportioned focal elements related to "${rawTopic}" / "${bCat}"—never scatter tiny random shapes or messy micro-details.
-- Avoid drawing complex human hands/fingers or tiny unreadable text; use clean objects, tools, environments, and bold editorial framing instead.
-- Text must be crisp and scannable even in small thumbnails:
-  * "headline": 2 to 4 strong words (e.g., "Craft You Can Trust", "Built For Everyday Care")
-  * "subline": 3 to 6 short words (e.g., "Precision service for local businesses")
-- Choose a cohesive 4-color palette [background, primarySurface, accent, ink] with strong contrast so text is effortlessly readable.
+STRICT CREATIVE RULES:
+1. NEVER use generic clichés like "Craft You Can Trust", "Quality You Can Trust", "Precision Service", or "Excellence in Every...". Invent a specific, concrete 2-to-4 word headline tied directly to "${rawTopic}" or the scene (e.g., for bat care: "Seasoned Willow Care", "Balance & Power", "Ready For Match Day", "Grain & Grip").
+2. NEVER draw a single lone object floating straight up-and-down in the center of a blank box. Follow the Mandatory Scene Approach (${chosenScene}) with 2–4 well-proportioned, realistic vector elements, depth layers, and environment context.
+3. Avoid complex human hands/fingers or tiny unreadable micro-labels.
+4. Ensure high contrast between background, surface, accent, and text colors.
 
-Output ONLY valid JSON (no markdown code fences, no commentary) with exact keys:
+Output ONLY valid JSON (no markdown fences) with exact keys:
 {
-  "headline": "string (2-4 words)",
-  "subline": "string (3-6 words)",
-  "focalSubject": "string (1-2 clear sentences describing the main visual elements and arrangement)",
-  "palette": ["#hex1", "#hex2", "#hex3", "#hex4"]
+  "headline": "string (2-4 specific, punchy words)",
+  "subline": "string (3-6 concrete words describing the service/benefit)",
+  "focalSubject": "string (2 detailed sentences specifying exact objects, angles, background layers, and placement)",
+  "palette": ["#bgHex", "#surfaceHex", "#accentHex", "#textHex"]
 }`;
 
-  const fallbackHeadline =
-    rawTopic
-      .split(/[,|-]/)[0]
-      .trim()
-      .split(/\s+/)
-      .slice(0, 4)
-      .join(' ') || 'Quality Service';
-
+  const topicWords = rawTopic.split(/[,|-]/)[0].trim().split(/\s+/).slice(0, 3).join(' ');
   let brief = {
-    headline: fallbackHeadline.slice(0, 28),
-    subline: `Trusted ${bCat} support`,
-    focalSubject: `Clean, well-balanced editorial illustration representing ${rawTopic} for ${bCat}, with clear shapes, generous spacing, and warm depth.`,
-    palette: ['#f8fafc', '#0f172a', '#2563eb', '#0f172a']
+    headline: topicWords ? `${topicWords} Care`.slice(0, 28) : 'Built To Perform',
+    subline: `${bCat} specialists in ${rawTopic.slice(0, 26)}`,
+    focalSubject: `${chosenScene} tailored specifically to ${bName} (${bCat}) and ${rawTopic}, featuring layered foreground and background elements.`,
+    palette: ['#f7f5f0', '#1b3b2b', '#d96b27', '#18181b']
   };
 
   try {
@@ -382,7 +388,7 @@ Output ONLY valid JSON (no markdown code fences, no commentary) with exact keys:
       artDirectorPrompt,
       'Gemini AI - Art Director',
       12000,
-      0.85,
+      1.0,
       (raw) => {
         const cleaned = String(raw || '')
           .replace(/```(?:json)?/gi, '')
@@ -394,6 +400,7 @@ Output ONLY valid JSON (no markdown code fences, no commentary) with exact keys:
         const validHex = (h) => typeof h === 'string' && /^#[0-9a-fA-F]{6}$/.test(h.trim());
         if (
           parsed &&
+          parsed.headline &&
           parsed.focalSubject &&
           Array.isArray(parsed.palette) &&
           parsed.palette.length >= 4 &&
@@ -406,8 +413,8 @@ Output ONLY valid JSON (no markdown code fences, no commentary) with exact keys:
     );
 
     brief = {
-      headline: String(briefRaw.headline || brief.headline).trim().slice(0, 30),
-      subline: String(briefRaw.subline || brief.subline).trim().slice(0, 44),
+      headline: String(briefRaw.headline).trim().slice(0, 32),
+      subline: String(briefRaw.subline || brief.subline).trim().slice(0, 46),
       focalSubject: String(briefRaw.focalSubject).trim(),
       palette: briefRaw.palette.slice(0, 4).map((h) => h.trim())
     };
@@ -417,37 +424,32 @@ Output ONLY valid JSON (no markdown code fences, no commentary) with exact keys:
 
   const [bgCol, surfaceCol, accentCol, inkCol] = brief.palette;
 
-  // Step 2: SVG Illustrator renders clean, structured vector graphics & crisp typography
-  const svgPrompt = `Create a crisp, modern, commercial-grade 1200x900 SVG poster graphic.
+  // Step 2: SVG Illustrator renders the distinct brief
+  const svgPrompt = `Build a crisp, modern, commercial-grade 1200x900 SVG poster graphic.
 
-Creative Brief:
+Visual & Copy Specification:
 - Business Name: "${bName}"
 - Headline: "${brief.headline}"
 - Subline: "${brief.subline}"
-- Focal Subject & Scene: ${brief.focalSubject}
-- Layout: ${chosenLayout}
-- Camera / Angle: ${chosenCamera}
+- Scene & Composition: ${brief.focalSubject}
+- Layout Structure: ${chosenLayout}
 - Lighting: ${chosenLighting}
-- Style: ${chosenMedium}
+- Colors: Background ${bgCol}, Secondary Surface ${surfaceCol}, Accent ${accentCol}, Text ${inkCol}
 
-Palette & Typography Specs:
-- Background: ${bgCol}
-- Primary Surface / Card Fill: ${surfaceCol}
-- Accent Color: ${accentCol}
-- Primary Ink / Text Color: ${inkCol}
-- Use <defs> with clean <linearGradient> and soft drop shadow <filter> (feDropShadow) for depth.
-- Keep text bold, large, and high-contrast so it stays sharp even at small thumbnail sizes.
-- Allowed visible text in the entire SVG: ONLY "${bName}", "${brief.headline}", and "${brief.subline}". Do NOT add extra paragraphs, tag clouds, badges, stars, or religious symbols.
-- Keep every <text> element cleanly inside viewBox="0 0 1200 900" with generous padding (at least 64px from edges) and never overlapping the focal illustration.
-- Escape "&" as "&amp;" in all text and attributes.
+Craft & Legibility Requirements:
+- Use <defs> with multi-stop <linearGradient> / <radialGradient> fills and soft <filter> shadows (feDropShadow) for authentic depth.
+- Compose a rich, well-proportioned scene with foreground, midground, and background structure—never a single tiny floating stick in empty space.
+- Visible text MUST ONLY be "${bName}", "${brief.headline}", and "${brief.subline}". Zero extra text boxes, fake badges, star ratings, or religious symbols.
+- Keep all <text> elements large, crisp, high-contrast, inside x=64..1136 and y=72..836, and never overlapping the main illustration.
+- Escape "&" as "&amp;".
 
-Output ONLY the raw <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">...</svg> markup with no markdown fences or extra text.`;
+Output ONLY raw <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">...</svg> with no markdown fences or commentary.`;
 
   const svg = await runAcrossKeysAndModels(
     svgPrompt,
     'Gemini AI - SVG',
     22000,
-    0.85,
+    0.95,
     (raw) => {
       const cleaned = String(raw || '')
         .replace(/```(?:xml|svg|html)?/gi, '')
@@ -469,10 +471,12 @@ Output ONLY the raw <svg xmlns="http://www.w3.org/2000/svg" width="1200" height=
     }
   );
 
+  // Record layout, lighting, headline, and scene so consecutive posts never repeat
   recordRecentMemory(memKey, {
     layout: chosenLayout,
     lighting: chosenLighting,
-    medium: chosenMedium
+    headline: brief.headline,
+    scene: chosenScene
   });
 
   return svg;
