@@ -3,8 +3,8 @@ const { GoogleGenAI } = require('@google/genai');
 const rawKeysInput = process.env.GEMINI_API_KEYS || process.env.GEMINI_API_KEY || '';
 const geminiKeys = rawKeysInput
   .split(',')
-  .map(k => k.trim())
-  .filter(k => k.startsWith('AQ.'));
+  .map((k) => k.trim())
+  .filter((k) => k.startsWith('AQ.'));
 
 console.log(`[Gemini AI] Loaded ${geminiKeys.length} valid API key(s).`);
 
@@ -16,32 +16,43 @@ const MODELS_TO_TRY = [
   'gemini-4-hydrogen'
 ];
 
-// Lightweight in-memory tracker (no history saved) to steer away from recent consecutive choices
+// Lightweight in-memory tracker to steer away from recent consecutive choices
 const recentByBusiness = new Map();
 
 function getRecentMemory(key) {
-  return recentByBusiness.get(key) || { angles: [], layouts: [], lighting: [], mediums: [] };
+  return (
+    recentByBusiness.get(key) || {
+      angles: [],
+      layouts: [],
+      lighting: [],
+      mediums: [],
+      headlines: [],
+      scenes: []
+    }
+  );
 }
 
-function recordRecentMemory(key, entry) {
+function recordRecentMemory(key, entry = {}) {
   const prev = getRecentMemory(key);
   const next = {
-    angles: [entry.angle, ...prev.angles].filter(Boolean).slice(0, 4),
-    layouts: [entry.layout, ...prev.layouts].filter(Boolean).slice(0, 4),
-    lighting: [entry.lighting, ...prev.lighting].filter(Boolean).slice(0, 4),
-    mediums: [entry.medium, ...prev.mediums].filter(Boolean).slice(0, 4)
+    angles: [entry.angle, ...prev.angles].filter(Boolean).slice(0, 6),
+    layouts: [entry.layout, ...prev.layouts].filter(Boolean).slice(0, 6),
+    lighting: [entry.lighting, ...prev.lighting].filter(Boolean).slice(0, 6),
+    mediums: [entry.medium, ...prev.mediums].filter(Boolean).slice(0, 6),
+    headlines: [entry.headline, ...prev.headlines].filter(Boolean).slice(0, 8),
+    scenes: [entry.scene, ...prev.scenes].filter(Boolean).slice(0, 8)
   };
   recentByBusiness.set(key, next);
 }
 
-function pickUnseen(list, recentList) {
-  const unused = list.filter(item => !recentList.includes(item));
+function pickUnseen(list, recentList = []) {
+  const unused = list.filter((item) => !recentList.includes(item));
   const pool = unused.length > 0 ? unused : list;
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
 function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function isTransientError(err) {
@@ -69,12 +80,19 @@ function extractResponseText(response) {
     return response.text;
   }
   if (response.candidates && response.candidates[0] && response.candidates[0].content) {
-    return response.candidates[0].content.parts.map(p => p.text || '').join('');
+    return response.candidates[0].content.parts.map((p) => p.text || '').join('');
   }
   return '';
 }
 
-async function callGeminiWithBackoff(aiClient, model, prompt, timeoutMs = 15000, maxRetries = 1, temperature = 1.0) {
+async function callGeminiWithBackoff(
+  aiClient,
+  model,
+  prompt,
+  timeoutMs = 15000,
+  maxRetries = 1,
+  temperature = 1.0
+) {
   let attempt = 0;
 
   while (true) {
@@ -83,7 +101,7 @@ async function callGeminiWithBackoff(aiClient, model, prompt, timeoutMs = 15000,
 
     try {
       const response = await aiClient.models.generateContent({
-        model: model,
+        model,
         contents: prompt,
         config: { temperature },
         signal: controller.signal
@@ -110,7 +128,13 @@ async function callGeminiWithBackoff(aiClient, model, prompt, timeoutMs = 15000,
   }
 }
 
-async function runAcrossKeysAndModels(prompt, logTag, timeoutMs = 15000, temperature = 1.0, parser = null) {
+async function runAcrossKeysAndModels(
+  prompt,
+  logTag,
+  timeoutMs = 15000,
+  temperature = 1.0,
+  parser = null
+) {
   if (!geminiKeys || geminiKeys.length === 0) {
     throw new Error('No valid Gemini API keys configured.');
   }
@@ -121,13 +145,22 @@ async function runAcrossKeysAndModels(prompt, logTag, timeoutMs = 15000, tempera
     for (let k = 0; k < geminiKeys.length; k++) {
       const aiClient = new GoogleGenAI({ apiKey: geminiKeys[k] });
       try {
-        const rawText = await callGeminiWithBackoff(aiClient, model, prompt, timeoutMs, 1, temperature);
+        const rawText = await callGeminiWithBackoff(
+          aiClient,
+          model,
+          prompt,
+          timeoutMs,
+          1,
+          temperature
+        );
         if (rawText && rawText.trim().length > 0) {
           if (parser) {
             const parsed = parser(rawText);
             if (parsed) return parsed;
             lastError = `Model ${model} returned unparseable output`;
-            console.log(`[${logTag}] Key ${k + 1}/${geminiKeys.length} (${model}) output format mismatch, trying next...`);
+            console.log(
+              `[${logTag}] Key ${k + 1}/${geminiKeys.length} (${model}) output format mismatch, trying next...`
+            );
             continue;
           }
           return rawText.trim();
@@ -142,15 +175,71 @@ async function runAcrossKeysAndModels(prompt, logTag, timeoutMs = 15000, tempera
   throw new Error(`${logTag} failed across all keys and models (${lastError}).`);
 }
 
+function escapeXmlText(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function isBalancedTagSvg(svgStr) {
+  if (!/<svg\b[^>]*>[\s\S]*<\/svg>\s*$/i.test(svgStr)) return false;
+
+  const noComments = svgStr
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '');
+
+  const openGroups = (noComments.match(/<g\b(?![^>]*\/\s*>)/gi) || []).length;
+  const closeGroups = (noComments.match(/<\/g\s*>/gi) || []).length;
+
+  if (openGroups !== closeGroups) return false;
+  if (/<(?:script|foreignObject|iframe|object|embed)\b/i.test(noComments)) return false;
+
+  return true;
+}
+
+function buildSafeFallbackSvg(
+  titleText,
+  subtitleText,
+  bgHex = '#1b3b2b',
+  accentHex = '#d96b27'
+) {
+  const safeBg = /^#[0-9a-fA-F]{6}$/.test(bgHex) ? bgHex : '#1b3b2b';
+  const safeAccent = /^#[0-9a-fA-F]{6}$/.test(accentHex) ? accentHex : '#d96b27';
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="${safeBg}" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="900" fill="url(#bgGrad)" />
+  <rect x="72" y="72" width="1056" height="756" rx="24" fill="none" stroke="${safeAccent}" stroke-width="3" opacity="0.75" />
+  <rect x="120" y="290" width="120" height="8" rx="4" fill="${safeAccent}" />
+  <text x="120" y="370" fill="#ffffff" font-family="Arial, Helvetica, sans-serif" font-size="56" font-weight="700">${escapeXmlText(String(titleText || 'Built To Perform').slice(0, 34))}</text>
+  <text x="120" y="435" fill="#e5e7eb" font-family="Arial, Helvetica, sans-serif" font-size="28">${escapeXmlText(String(subtitleText || '').slice(0, 64))}</text>
+</svg>`;
+}
+
 // 1. Review Replies (Model-outer, Key-inner rotation)
-async function generate2LineAIReply(businessName, reviewerName, starRating, comment, supportEmail = '', supportPhone = '') {
+async function generate2LineAIReply(
+  businessName,
+  reviewerName,
+  starRating,
+  comment,
+  supportEmail = '',
+  supportPhone = ''
+) {
   if (!geminiKeys || geminiKeys.length === 0) {
     console.error('[Gemini AI] No valid AQ. API keys found in environment variables.');
     return null;
   }
 
-  const cleanComment = (comment && comment.trim() !== '') ? comment.trim() : 'Great service!';
-  const cleanName = (reviewerName && reviewerName.trim() !== '') ? reviewerName.trim().split(' ')[0] : 'customer';
+  const cleanComment = comment && comment.trim() !== '' ? comment.trim() : 'Great service!';
+  const cleanName =
+    reviewerName && reviewerName.trim() !== '' ? reviewerName.trim().split(' ')[0] : 'customer';
 
   let prompt = '';
 
@@ -158,7 +247,9 @@ async function generate2LineAIReply(businessName, reviewerName, starRating, comm
     const contactInfo = [
       supportEmail ? `email (${supportEmail})` : '',
       supportPhone ? `phone (${supportPhone})` : ''
-    ].filter(Boolean).join(' or ');
+    ]
+      .filter(Boolean)
+      .join(' or ');
 
     const offlineCTA = contactInfo
       ? `Invites them to resolve the issue directly offline by reaching out to our support team via ${contactInfo}.`
@@ -208,7 +299,13 @@ Instructions:
 }
 
 // 2. Auto-Post Text (Dynamic Angle + High-Conversion Owner Voice + Recent Memory Avoidance)
-async function generateAutoPostText(locationName, category, topics, enableFestivals, enableReviewSpotlights) {
+async function generateAutoPostText(
+  locationName,
+  category,
+  topics,
+  enableFestivals,
+  enableReviewSpotlights
+) {
   const bName = (locationName || 'Our Business').trim();
   const bCat = (category || 'Local Business').trim();
   const memKey = `${bName}::${bCat}`.toLowerCase();
@@ -270,7 +367,6 @@ Rules:
   return cleanedText;
 }
 
-// 3. Two-Step Art Director + Editorial SVG Poster Generator
 // 3. Two-Step Art Director + Distinct Editorial SVG Poster Generator
 async function generateAiPosterSvg(locationName, category, topics, enableFestivals) {
   if (!geminiKeys || geminiKeys.length === 0) {
@@ -283,10 +379,6 @@ async function generateAiPosterSvg(locationName, category, topics, enableFestiva
   const memKey = `${bName}::${bCat}`.toLowerCase();
   const memory = getRecentMemory(memKey);
 
-  // Ensure arrays exist even if getRecentMemory only initializes layouts/lighting/mediums
-  memory.headlines = memory.headlines || [];
-  memory.scenes = memory.scenes || [];
-
   const now = new Date();
   const currentDate = now.toLocaleDateString('en-US', {
     weekday: 'long',
@@ -295,7 +387,6 @@ async function generateAiPosterSvg(locationName, category, topics, enableFestiva
     day: 'numeric'
   });
 
-  // 1. Structural Layouts (6 distinct poster architectures)
   const layouts = [
     'Asymmetric split-screen: left 42% solid rich color panel with stacked white headline & business name, right 58% full-bleed framed scene',
     'Top-to-bottom editorial magazine layout: crisp header bar with business name, bold wide headline across upper third, expansive scene filling bottom two-thirds',
@@ -305,7 +396,6 @@ async function generateAiPosterSvg(locationName, category, topics, enableFestiva
     'Framed gallery card: generous outer border margin, bold headline top-left, focal multi-object composition bottom-right'
   ];
 
-  // 2. Scene Directives (forces different subjects instead of the same single centered object)
   const sceneDirectives = [
     'Macro close-up detail shot focusing on craftsmanship, textures, tools, and fine materials in action',
     'Organized workbench / service counter flat-lay or angled tabletop arrangement of 3–4 authentic industry tools and materials',
@@ -315,7 +405,6 @@ async function generateAiPosterSvg(locationName, category, topics, enableFestiva
     'Minimalist still-life arrangement pairing the core item with authentic accessories and clean geometric framing'
   ];
 
-  // 3. Distinct Color Moods (prevents identical cream/navy repeats)
   const colorMoods = [
     'Warm sandstone & deep forest green with burnt terracotta accent',
     'Crisp slate charcoal & warm amber gold on clean off-white',
@@ -342,14 +431,17 @@ async function generateAiPosterSvg(locationName, category, topics, enableFestiva
     : 'Timeless, authentic commercial mood.';
 
   const avoidNotes = [
-    memory.headlines.length ? `BANNED HEADLINES (already used—write something completely fresh): ${memory.headlines.join(' | ')}.` : '',
-    memory.scenes.length ? `BANNED SCENES (already used—do NOT repeat): ${memory.scenes.join(' | ')}.` : '',
+    memory.headlines.length
+      ? `BANNED HEADLINES (already used—write something completely fresh): ${memory.headlines.join(' | ')}.`
+      : '',
+    memory.scenes.length
+      ? `BANNED SCENES (already used—do NOT repeat): ${memory.scenes.join(' | ')}.`
+      : '',
     memory.layouts.length ? `Avoid these recent layouts: ${memory.layouts.join(' ; ')}.` : ''
   ]
     .filter(Boolean)
     .join('\n');
 
-  // Step 1: Art Director creates a completely unique brief tailored to the specific topic & angle
   const artDirectorPrompt = `You are a senior brand Art Director designing a unique 1200x900 commercial SVG poster for "${bName}" (Category: "${bCat}").
 
 Today's Creative Brief Inputs:
@@ -422,9 +514,8 @@ Output ONLY valid JSON (no markdown fences) with exact keys:
     console.log(`[Gemini AI - Art Director] Using fallback brief: ${err.message}`);
   }
 
-  const [bgCol, surfaceCol, accentCol, inkCol] = brief.palette;
+  const [bgCol, surfaceCol, accentCol] = brief.palette;
 
-  // Step 2: SVG Illustrator renders the distinct brief
   const svgPrompt = `Build a crisp, modern, commercial-grade 1200x900 SVG poster graphic.
 
 Visual & Copy Specification:
@@ -434,7 +525,7 @@ Visual & Copy Specification:
 - Scene & Composition: ${brief.focalSubject}
 - Layout Structure: ${chosenLayout}
 - Lighting: ${chosenLighting}
-- Colors: Background ${bgCol}, Secondary Surface ${surfaceCol}, Accent ${accentCol}, Text ${inkCol}
+- Colors: Background ${bgCol}, Secondary Surface ${surfaceCol}, Accent ${accentCol}
 
 Craft & Legibility Requirements:
 - Use <defs> with multi-stop <linearGradient> / <radialGradient> fills and soft <filter> shadows (feDropShadow) for authentic depth.
@@ -445,33 +536,57 @@ Craft & Legibility Requirements:
 
 Output ONLY raw <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">...</svg> with no markdown fences or commentary.`;
 
-  const svg = await runAcrossKeysAndModels(
-    svgPrompt,
-    'Gemini AI - SVG',
-    22000,
-    0.95,
-    (raw) => {
-      const cleaned = String(raw || '')
-        .replace(/```(?:xml|svg|html)?/gi, '')
-        .replace(/```/g, '')
-        .trim();
-      const svgMatch = cleaned.match(/<svg[\s\S]*?<\/svg>/i);
-      if (!svgMatch || !svgMatch[0]) return null;
+  let svg;
+  try {
+    svg = await runAcrossKeysAndModels(
+      svgPrompt,
+      'Gemini AI - SVG',
+      22000,
+      0.95,
+      (raw) => {
+        const cleaned = String(raw || '')
+          .replace(/```(?:xml|svg|html)?/gi, '')
+          .replace(/```/g, '')
+          .trim();
+        const svgMatch = cleaned.match(/<svg\b[\s\S]*?<\/svg>/i);
+        if (!svgMatch || !svgMatch[0]) return null;
 
-      let out = svgMatch[0].trim();
-      if (!/xmlns=/.test(out)) {
-        out = out.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-      }
-      if (!/viewBox=/.test(out)) {
-        out = out.replace('<svg', '<svg viewBox="0 0 1200 900"');
-      }
-      out = out.replace(/class="([^"]*)"\s+class="[^"]*"/g, 'class="$1"');
-      out = out.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
-      return out;
-    }
-  );
+        let out = svgMatch[0].trim();
+        if (!/\bxmlns=/.test(out)) {
+          out = out.replace(/<svg\b/, '<svg xmlns="http://www.w3.org/2000/svg"');
+        }
+        if (!/\bviewBox=/.test(out)) {
+          out = out.replace(/<svg\b/, '<svg viewBox="0 0 1200 900"');
+        }
+        if (!/\bwidth=/.test(out)) {
+          out = out.replace(/<svg\b/, '<svg width="1200"');
+        }
+        if (!/\bheight=/.test(out)) {
+          out = out.replace(/<svg\b/, '<svg height="900"');
+        }
 
-  // Record layout, lighting, headline, and scene so consecutive posts never repeat
+        out = out.replace(
+          /(<[^>]+?)\bclass="([^"]*)"([^>]*?)\bclass="[^"]*"/gi,
+          '$1class="$2"$3'
+        );
+        out = out.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
+        out = out.replace(/(<text\b[^>]*>)([\s\S]*?)(<\/text>)/gi, (_, open, body, close) => {
+          const safeBody = body.replace(/<(?![a-zA-Z/!])/g, '&lt;');
+          return `${open}${safeBody}${close}`;
+        });
+
+        return isBalancedTagSvg(out) ? out : null;
+      }
+    );
+  } catch (err) {
+    console.warn(`[Gemini AI - SVG] Using fallback SVG: ${err.message}`);
+    svg = buildSafeFallbackSvg(brief.headline, brief.subline, bgCol, accentCol);
+  }
+
+  if (!svg || !isBalancedTagSvg(svg)) {
+    svg = buildSafeFallbackSvg(brief.headline, brief.subline, bgCol, accentCol);
+  }
+
   recordRecentMemory(memKey, {
     layout: chosenLayout,
     lighting: chosenLighting,
